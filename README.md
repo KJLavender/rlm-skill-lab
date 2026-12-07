@@ -112,6 +112,26 @@ When the context is 4x the direct window, RLM gets every answer right and costs 
 
 The `reviews` task was added to force sub-calls, but it did not: on 400K characters (2,762 reviews) the root model split the reviews into clauses, replaced product names and numbers with placeholders, found only 92 distinct sentence patterns, labeled those itself and counted with regex. It got 2/2 right at about $0.10 per query, while direct calls scored 0/2. Any data built from templates can be reverse-engineered this way, so a task that really needs sub-calls has to use text without a small set of templates.
 
+## Sandbox (Phase 5)
+
+Model-written code can run in two places, picked with `executor.kind` in the config (or `--executor` in the eval runner). The RLM code above it is the same for both.
+
+- `local`: a separate Python process with a minimal environment (no credentials). Low isolation; good for development.
+- `docker`: the same worker inside a container with no network, a read-only filesystem (plus a 64 MB `/tmp`), 512 MB memory, 1 CPU, 128 processes, no Linux capabilities, and a non-root user. Each container gets a name and is removed with `docker rm -f` when the run ends or code times out, because killing the docker client alone leaves the container running.
+
+`llm_query` inside the sandbox does not call any model. It sends the prompt back to the main program, which makes the call and enforces the limits. So even if text inside `context` tricks the model into printing environment variables, there is no key or login in the sandbox to leak.
+
+On this machine Docker runs inside WSL, so the config uses `docker_cmd: wsl.exe -e docker`; on Linux or macOS use `docker`. A Kubernetes executor is only an interface for now (`executors/k8s.py` holds the intended Pod spec and a deny-all egress policy).
+
+One sandbox per code step, or one per RLM run? `scripts/bench_sandbox.py` runs 10 code blocks against a 100K-character context:
+
+| Executor | New sandbox for each block | Shared sandbox, per block | Shared sandbox, start-up |
+| --- | --- | --- | --- |
+| local | 0.11 s | 0.001 s | 0.10 s |
+| docker | 1.44 s | 0.002 s | 0.89 s |
+
+A fresh container per block costs about 1.4 s each and also throws away the REPL variables the loop depends on. So each RLM run (and each nested RLM at depth 2) gets one sandbox, shared by its steps.
+
 ## Config
 
 `configs/default.yaml` sets which backend and model each alias uses, the budget limits, and where traces go. You can override with environment variables:

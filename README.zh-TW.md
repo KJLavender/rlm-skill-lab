@@ -112,6 +112,26 @@ context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是
 
 後來加了 `reviews` 想逼它用子呼叫，結果還是沒有：在 400K 字元（2,762 則評論）上，根模型把評論拆成子句、把商品名稱和數字換成佔位符號，發現只有 92 種句型，自己判斷完再用 regex 計數。2 題全對，每題約 $0.10；直接呼叫是 0/2。用模板產生的資料都可以被這樣反推，所以真的需要子呼叫的任務，文字不能只來自一小組模板。
 
+## Sandbox（Phase 5）
+
+模型寫的程式可以在兩種地方執行，用設定檔的 `executor.kind`（或評測腳本的 `--executor`）選。上層的 RLM 程式碼兩種都一樣。
+
+- `local`：獨立的 Python 行程，環境變數只留最基本的（沒有任何憑證）。隔離程度低，適合開發。
+- `docker`：同一個 worker 放進容器裡跑：沒有網路、唯讀檔案系統（另給 64 MB 的 `/tmp`）、記憶體 512 MB、1 顆 CPU、最多 128 個行程、拿掉所有 Linux capabilities、用非 root 使用者。每個容器都有名字，run 結束或程式超時時會用 `docker rm -f` 刪掉，因為只砍掉 docker client 的話，容器會繼續跑。
+
+sandbox 裡的 `llm_query` 不會自己呼叫模型，而是把 prompt 傳回主程式，由主程式呼叫並檢查各種上限。所以就算 `context` 裡有文字騙模型印出環境變數，sandbox 裡也沒有金鑰或登入資訊可以外洩。
+
+這台電腦的 Docker 是跑在 WSL 裡，所以設定檔寫 `docker_cmd: wsl.exe -e docker`；在 Linux 或 macOS 上改成 `docker`。Kubernetes 執行器目前只有介面（`executors/k8s.py` 裡有預計使用的 Pod 設定和擋掉所有對外連線的 NetworkPolicy）。
+
+每一步程式都開新的 sandbox，還是整個 RLM run 共用一個？`scripts/bench_sandbox.py` 對 100K 字元的 context 跑 10 段程式：
+
+| 執行器 | 每段都開新的 sandbox | 共用 sandbox，每段 | 共用 sandbox，啟動 |
+| --- | --- | --- | --- |
+| local | 0.11 秒 | 0.001 秒 | 0.10 秒 |
+| docker | 1.44 秒 | 0.002 秒 | 0.89 秒 |
+
+每段都開新容器，每次要多花約 1.4 秒，而且會丟掉 RLM 迴圈需要的 REPL 變數。所以每個 RLM run（包含深度 2 的每個子 RLM）各用一個 sandbox，run 裡的每一步共用。
+
 ## 設定
 
 `configs/default.yaml` 決定每個別名用哪個後端和模型、預算上限，以及 trace 存在哪裡。可以用環境變數覆蓋：

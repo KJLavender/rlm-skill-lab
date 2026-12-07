@@ -62,8 +62,9 @@ class Memory:
     skills: the top skills from a SkillBank
     """
 
-    def __init__(self, mode: str, bank_path: str | None, raw_runs: list[str], k: int, embedder):
-        self.mode, self.k = mode, k
+    def __init__(self, mode: str, bank_path: str | None, raw_runs: list[str], k: int, embedder,
+                 update: bool = False):
+        self.mode, self.k, self.update = mode, k, update
         self.bank = SkillBank(embedder, bank_path) if mode == "skills" else None
         self.embedder = embedder
         self.raw = []
@@ -89,7 +90,7 @@ class Memory:
         return None, []
 
     def record(self, ids: list[str], success: bool) -> None:
-        if self.bank is not None and ids:
+        if self.bank is not None and ids and self.update:
             self.bank.record_outcome(ids, success)
             self.bank.save()
 
@@ -152,7 +153,13 @@ def main() -> int:
     p.add_argument("--bank", default=None, help="SkillBank JSON for --memory skills")
     p.add_argument("--raw-runs", nargs="*", default=[], help="run ids whose trajectories feed --memory raw")
     p.add_argument("--k", type=int, default=2, help="items retrieved per memory lookup")
+    p.add_argument("--update-bank", action="store_true",
+                   help="record skill outcomes in the bank (evolution; use on train variants only)")
     p.add_argument("--executor", default=None, choices=["local", "docker"])
+    p.add_argument("--max-steps", type=int, default=None)
+    p.add_argument("--output-chars", type=int, default=None, help="REPL output shown per block")
+    p.add_argument("--root-adapter", default=None, help="hf root only: LoRA adapter dir ('' = none)")
+    p.add_argument("--root-4bit", default=None, choices=["yes", "no"], help="hf root only")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -165,8 +172,23 @@ def main() -> int:
     memory = None
     if args.memory != "none":
         base = client.config.backends.get("ollama", {}).get("base_url", "http://127.0.0.1:11434")
-        memory = Memory(args.memory, args.bank, args.raw_runs, args.k, OllamaEmbedder(base_url=base))
+        memory = Memory(args.memory, args.bank, args.raw_runs, args.k, OllamaEmbedder(base_url=base),
+                        update=args.update_bank)
+    if args.max_steps:
+        overrides["max_steps"] = args.max_steps
+    if args.output_chars:
+        overrides["output_chars"] = args.output_chars
     settings = RLMSettings.from_config(client.config, **overrides)
+    if args.root_adapter is not None or args.root_4bit is not None:
+        # Register a private alias so the student can run with/without its LoRA adapter.
+        spec = client.resolve(args.root)
+        spec.options = dict(spec.options)
+        if args.root_adapter is not None:
+            spec.options["adapter"] = args.root_adapter or None
+        if args.root_4bit is not None:
+            spec.options["load_4bit"] = args.root_4bit == "yes"
+        client.config.models["_root"] = spec
+        args.root = "_root"
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS_DIR / f"{client.run_id}.jsonl"

@@ -144,3 +144,13 @@ def test_sft_sample_strips_guidance_and_masks_only_assistant():
     learned = "".join(chr(i) for i, lab in zip(enc["input_ids"], enc["labels"]) if lab != -100)
     assert learned == "<a>ok|"
     assert tokenize_conversation(CharTok(), [{"role": "user", "content": "x" * 200}], 50) is None
+
+
+def test_track_record_does_not_override_relevance():
+    bank = SkillBank(BagOfWordsEmbedder())
+    lucky, _ = bank.add(skill("Needle", "needle regex sum"))
+    relevant, _ = bank.add(skill("Reviews", "review delivery count"))
+    for _ in range(5):
+        bank.record_outcome([lucky.id], True)  # lucky has a perfect record, relevant is unused
+    assert bank.retrieve("count delivery review", k_general=0, k_task=1) == [relevant]
+    assert bank.retrieve("needle regex", k_general=0, k_task=1) == [lucky]

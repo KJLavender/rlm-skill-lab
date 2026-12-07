@@ -10,7 +10,12 @@ from llm.types import LLMError
 
 
 class OllamaEmbedder:
-    def __init__(self, model: str = "bge-m3", base_url: str = "http://127.0.0.1:11434", timeout_s: float = 120):
+    def __init__(self, model: str = "bge-m3", base_url: str = "http://127.0.0.1:11434",
+                 timeout_s: float = 120, cpu_only: bool | None = None):
+        """cpu_only (or env RLM_EMBED_CPU=1) keeps the embedding model off the GPU."""
+        import os
+
+        self.cpu_only = cpu_only if cpu_only is not None else os.environ.get("RLM_EMBED_CPU") == "1"
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
@@ -20,7 +25,8 @@ class OllamaEmbedder:
             return []
         req = urllib.request.Request(
             f"{self.base_url}/api/embed",
-            data=json.dumps({"model": self.model, "input": texts, "keep_alive": "30m"}).encode("utf-8"),
+            data=json.dumps({"model": self.model, "input": texts, "keep_alive": "30m",
+                             **({"options": {"num_gpu": 0}} if self.cpu_only else {})}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )

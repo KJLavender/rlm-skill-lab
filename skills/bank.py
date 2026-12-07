@@ -108,6 +108,21 @@ class SkillBank:
 
     # ---- using ----
 
+    RATE_WEIGHT = 0.1   # how much a skill's track record can move it, in cosine units
+    MIN_USES = 3        # below this, the track record is ignored
+
+    def score(self, q: list[float], s: Skill) -> float:
+        """Relevance first; a proven track record only nudges the order.
+
+        A multiplicative sim x success_rate locked in whichever skills happened to be
+        picked first: their rate rose to 0.8 while unused skills stayed at 0.5, which
+        outweighed real similarity gaps, so every query got the same four skills.
+        """
+        sim = cosine(q, s.embedding)
+        if s.stats["used"] < self.MIN_USES:
+            return sim
+        return sim + self.RATE_WEIGHT * (s.success_rate - 0.5)
+
     def retrieve(self, query: str, k_general: int = 2, k_task: int = 2) -> list[Skill]:
         if not self.skills:
             return []
@@ -116,7 +131,7 @@ class SkillBank:
 
         def ranked(kind: str, k: int) -> list[Skill]:
             pool = [s for s in self.skills if s.type == kind]
-            pool.sort(key=lambda s: cosine(q, s.embedding) * s.success_rate, reverse=True)
+            pool.sort(key=lambda s: self.score(q, s), reverse=True)
             return pool[:k]
 
         return ranked("general", k_general) + ranked("task", k_task)
