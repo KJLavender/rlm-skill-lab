@@ -159,5 +159,136 @@ def make_aggregation(target_chars: int, seed: int, variant: str = "train") -> Ta
 GENERATORS = {"needle": make_needle, "aggregation": make_aggregation}
 
 
+# ---------------------------------------------------------------- reviews (semantic)
+#
+# Each record is a free-text product review. The label (overall negative? delivery
+# problem?) is only expressed in meaning, with keyword traps ("isn't bad at all" is
+# positive, "can't recommend" is negative), so counting needs reading, not grep.
+# This is the task meant to exercise sub-calls.
+
+_PRODUCTS = ["blender", "desk lamp", "backpack", "air fryer", "phone case", "office chair",
+             "kettle", "hiking boots", "e-reader", "vacuum", "coffee grinder", "monitor stand",
+             "rain jacket", "board game", "toaster", "yoga mat", "headphones", "water bottle",
+             "standing desk", "space heater", "suitcase", "drill", "rice cooker", "keyboard"]
+_PEOPLE = ["sister", "roommate", "dad", "neighbor", "coworker", "partner", "son", "grandmother"]
+
+_POSITIVE = [
+    "the {p} exceeded what I expected and I'd happily buy it again",
+    "my {who} borrowed the {p} and now wants one of their own",
+    "I was skeptical at first, but the {p} won me over within {n} days",
+    "not cheap, but the {p} is worth every cent",
+    "can't complain at all, the {p} does exactly what it promises",
+    "after {n} weeks of daily use the {p} still works like new",
+    "I've already recommended the {p} to {n} friends",
+    "I wasn't expecting much, yet the {p} turned out to be my favorite purchase this year",
+    "the {p} isn't bad at all; honestly it's great",
+    "five stars for the {p}, no hesitation",
+    "I'd been burned by cheap ones before, so the sturdy build of this {p} was a relief",
+    "the {p} replaced two older gadgets and I don't miss either",
+    "no regrets whatsoever about the {p}",
+    "the {p} is the first one I've owned that I never have to fight with",
+    "hard to find anything wrong with the {p}",
+    "my {who} was doubtful, but even they admit the {p} is excellent",
+    "the {p} made mornings noticeably easier for our whole household",
+    "I keep finding new reasons to like the {p}",
+]
+_NEGATIVE = [
+    "I wanted to love the {p}, but it stopped working after {n} days",
+    "the {p} looked nice in the photos; in person it feels flimsy",
+    "returned the {p} because it was nothing like the description",
+    "my {who} tried the {p} once and refused to touch it again",
+    "can't recommend the {p}, it cracked the first time it fell",
+    "for this price the {p} should not be this disappointing",
+    "the {p} lasted {n} weeks and then died completely",
+    "I regret buying the {p} and would not buy it again",
+    "everyone praises the {p}, but mine has been nothing but trouble",
+    "the {p} is not good, not even close to worth it",
+    "I've had better luck with a {p} from a dollar store",
+    "the {p} rattles, overheats, and the support team never replied",
+    "save your money and skip the {p}",
+    "within {n} days the {p} was gathering dust in a closet",
+    "the {p} promised a lot and delivered almost none of it",
+    "my old {p} was ten years old and still better than this one",
+    "I can't think of a single thing the {p} does well",
+    "the {p} broke in a way that makes me doubt it was ever tested",
+]
+_DELIVERY_BAD = [
+    "the courier showed up {n} days later than promised",
+    "it arrived in a crushed box with a dented corner",
+    "the parcel went to the wrong address and I had to chase it down",
+    "tracking said delivered, but it only reached me {n} days later",
+    "half of the order was missing from the package",
+    "the box was soaked through when the driver left it",
+]
+_DELIVERY_OK = [
+    "delivery took just {n} days",
+    "it arrived well packed and on time",
+    "the courier was early and polite",
+    "shipping was faster than the estimate",
+    "the package came intact, nothing to report there",
+    "it was on my doorstep the next morning",
+]
+_ASIDES = [
+    "bought it as a gift for my {who}",
+    "ordered it during the spring sale",
+    "I mostly use it on weekends",
+    "this is my second order from this shop",
+    "I compared {n} models before choosing",
+    "my {who} picked the color",
+]
+_JOINERS = [". ", "; ", " — ", ", and ", ". Also, ", ". "]
+
+
+def _soft_count(gold: int) -> Callable[[str | None], float]:
+    """OOLONG-style partial credit: 0.75 ** |error|."""
+    def score(answer: str | None) -> float:
+        n = _first_number(answer)
+        return 0.0 if n is None else 0.75 ** abs(n - gold)
+    return score
+
+
+def make_reviews(target_chars: int, seed: int, variant: str = "train") -> Task:
+    rng = random.Random(f"reviews-{variant}-{target_chars}-{seed}")
+    p_negative = rng.uniform(0.25, 0.45)
+    lines, size, i = [], 0, 0
+    n_negative = n_delivery_bad = 0
+    while size < target_chars:
+        fill = dict(p=rng.choice(_PRODUCTS), who=rng.choice(_PEOPLE), n=rng.randint(2, 9))
+        negative = rng.random() < p_negative
+        parts = [rng.choice(_NEGATIVE if negative else _POSITIVE)]
+        delivery_bad = False
+        if rng.random() < 0.6:
+            delivery_bad = rng.random() < 0.3
+            parts.append(rng.choice(_DELIVERY_BAD if delivery_bad else _DELIVERY_OK))
+        if rng.random() < 0.5:
+            parts.append(rng.choice(_ASIDES))
+        rng.shuffle(parts)
+        text = parts[0]
+        for part in parts[1:]:
+            joiner = rng.choice(_JOINERS)
+            text += joiner + (part[0].upper() + part[1:] if joiner.endswith(". ") else part)
+        text = text.format(**fill)
+        text = text[0].upper() + text[1:] + "."
+        stars = "" if rng.random() < 0.5 else f" [verified buyer #{rng.randint(1000, 9999)}]"
+        day = f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
+        lines.append(f"Review {i + 1} ({day}){stars}: {text}")
+        size += len(lines[-1]) + 1
+        n_negative += negative
+        n_delivery_bad += delivery_bad
+        i += 1
+    if variant == "train":
+        query = ("How many reviews are overall negative about the product itself "
+                 "(ignore comments about delivery)? Answer with a single integer.")
+        gold = n_negative
+    else:
+        query = ("How many reviews report a delivery problem (late, damaged, missing items, "
+                 "or sent to the wrong place)? Answer with a single integer.")
+        gold = n_delivery_bad
+    return Task("reviews", variant, target_chars, seed, "\n".join(lines), query, str(gold), _soft_count(gold))
+
+
+GENERATORS["reviews"] = make_reviews
+
+
 def make_task(task: str, target_chars: int, seed: int, variant: str = "train") -> Task:
     return GENERATORS[task](target_chars, seed, variant)

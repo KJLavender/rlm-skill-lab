@@ -134,7 +134,7 @@ def main() -> int:
                     with open(out_path, "a", encoding="utf-8") as f:
                         f.write(json.dumps(row, ensure_ascii=False) + "\n")
                     ans = (r["answer"] or "").replace("\n", " ")[:40]
-                    print(f"{task.id:<32} {method:<6} score={row['score']:.0f} "
+                    print(f"{task.id:<32} {method:<6} score={row['score']:.2f} "
                           f"${r['cost_usd']:.4f} {r['latency_s']:6.1f}s  gold={task.gold!s:<14} ans={ans}")
                 if stop:
                     break

@@ -84,6 +84,7 @@ uv run python -m evals.run_eval --tasks needle aggregation \
 
 - `needle`：一段很長的填充文字裡藏了一組代碼。
 - `aggregation`：幾千筆購買紀錄，問某個類別有幾筆。紀錄裡沒寫類別，要從商品名稱判斷。
+- `reviews`：幾千則短的商品評論，問負評有幾則。用詞有陷阱，例如 "isn't bad at all" 其實是好評。計分有部分分數，是 0.75 的「誤差」次方。
 
 每種任務都有 `train` 和 `heldout` 兩個變體，用詞不同。直接呼叫的對照組會把 context 截到 `--direct-window-chars`（預設 100,000 字元）再送給根模型，模擬 window 不夠大的模型。結果存在 `evals/results/`。
 
@@ -107,7 +108,9 @@ uv run python tools/trace_viewer/view.py traces/<run_id>.jsonl --full
 | aggregation | 50K 字元 | 3/3 | 3/3 | $0.109 | $0.023 |
 | aggregation | 400K 字元 | 0/3 | 3/3 | $0.209 | $0.025 |
 
-context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是 1/8。但要注意：根模型這幾題全部用 regex 和一般 Python 就解完了，一次子呼叫都沒用。這兩種任務測不到子呼叫，下一步要加一個需要子呼叫的任務。
+context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是 1/8。但要注意：根模型這幾題全部用 regex 和一般 Python 就解完了，一次子呼叫都沒用。這兩種任務測不到子呼叫。
+
+後來加了 `reviews` 想逼它用子呼叫，結果還是沒有：在 400K 字元（2,762 則評論）上，根模型把評論拆成子句、把商品名稱和數字換成佔位符號，發現只有 92 種句型，自己判斷完再用 regex 計數。2 題全對，每題約 $0.10；直接呼叫是 0/2。用模板產生的資料都可以被這樣反推，所以真的需要子呼叫的任務，文字不能只來自一小組模板。
 
 ## 設定
 

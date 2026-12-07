@@ -50,3 +50,20 @@ def test_aggregation_gold_matches_records():
     _, total = _recount(h, "heldout")
     assert h.gold == f"{total:.2f}"
     assert h.score(f"{total:,.2f}") == 1.0
+
+
+def test_reviews_labels_and_soft_score():
+    from evals.tasks import _NEGATIVE
+
+    def to_regex(template):
+        parts = re.split(r"\{\w+\}", template)
+        return re.compile(".+?".join(re.escape(x) for x in parts), re.IGNORECASE)
+
+    neg = [to_regex(s) for s in _NEGATIVE]
+    t = make_task("reviews", 40_000, 5, "train")
+    negatives = sum(any(r.search(line) for r in neg) for line in t.context.splitlines())
+    assert t.gold == str(negatives)
+    assert t.score(t.gold) == 1.0
+    assert t.score(str(negatives + 2)) == 0.75 ** 2
+    assert t.score("no number") == 0.0
+    assert make_task("reviews", 40_000, 5, "heldout").query != t.query
