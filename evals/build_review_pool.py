@@ -21,7 +21,9 @@ import json
 import random
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from llm import LLMClient, LLMError
@@ -157,53 +159,67 @@ def generate(client: LLMClient, model: str, n_total: int, batch: int, seed: int)
         print(f"  generated {len(done)}/{n_total}  ({rate:.1f}/s)", flush=True)
 
 
-def label(client: LLMClient, model: str, batch: int) -> None:
+def label(client: LLMClient, model: str, batch: int, labels_path: Path, workers: int = 1) -> None:
     cands = _read_jsonl(CANDIDATES)
-    labeled_ids = {r["cid"] for r in _read_jsonl(DATA_DIR / "review_labels.jsonl")}
+    labeled_ids = {r["cid"] for r in _read_jsonl(labels_path)}
     todo = [c for c in cands if c["cid"] not in labeled_ids]
-    print(f"  labeling {len(todo)} candidates")
-    for start in range(0, len(todo), batch):
-        chunk = todo[start:start + batch]
-        prompt = (
-            "For each review answer two questions.\n"
-            "product_opinion: is the reviewer's overall opinion of the product itself positive "
-            "or negative? Judge the product only, ignore delivery and shipping.\n"
-            "delivery_problem: does the review report a delivery problem (late, damaged in "
-            "transit, missing items, wrong address, left outside or lost)?\n\nReviews:\n"
-            + "\n".join(f"{i + 1}. {c['text']}" for i, c in enumerate(chunk))
-        )
-        try:
-            out = client.complete([{"role": "system", "content": LABEL_SYSTEM},
-                                   {"role": "user", "content": prompt}],
-                                  model=model, json_schema=LABEL_SCHEMA, metadata={"stage": "label"})
-        except LLMError as e:
-            print(f"  label failed, will retry on next run: {e}")
-            continue
-        by_n = {lab.get("n"): lab for lab in out.structured.get("labels", [])}
-        rows = []
-        for i, c in enumerate(chunk):
-            lab = by_n.get(i + 1)
-            if lab:
-                rows.append({"cid": c["cid"], "opinion": lab["product_opinion"],
-                             "delivery_problem": bool(lab["delivery_problem"])})
-        _append(DATA_DIR / "review_labels.jsonl", rows)
-        print(f"  labeled {start + len(chunk)}/{len(todo)}", flush=True)
+    chunks = [todo[s:s + batch] for s in range(0, len(todo), batch)]
+    print(f"  labeling {len(todo)} candidates in {len(chunks)} batches -> {labels_path.name}")
+    lock = threading.Lock()
+    done = [0]
+
+    def work(chunk: list[dict]) -> None:
+        rows = _label_chunk(client, model, chunk)
+        with lock:
+            _append(labels_path, rows)
+            done[0] += len(chunk)
+            print(f"  labeled {done[0]}/{len(todo)}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(work, chunks))
 
 
-def assemble() -> None:
+def _label_chunk(client: LLMClient, model: str, chunk: list[dict]) -> list[dict]:
+    prompt = (
+        "For each review answer two questions.\n"
+        "product_opinion: is the reviewer's overall opinion of the product itself positive "
+        "or negative? Judge the product only, ignore delivery and shipping.\n"
+        "delivery_problem: does the review report a delivery problem (late, damaged in "
+        "transit, missing items, wrong address, left outside or lost)?\n\nReviews:\n"
+        + "\n".join(f"{i + 1}. {c['text']}" for i, c in enumerate(chunk))
+    )
+    try:
+        out = client.complete([{"role": "system", "content": LABEL_SYSTEM},
+                               {"role": "user", "content": prompt}],
+                              model=model, json_schema=LABEL_SCHEMA, metadata={"stage": "label"})
+    except LLMError as e:
+        print(f"  label failed, will retry on next run: {e}")
+        return []
+    by_n = {lab.get("n"): lab for lab in (out.structured or {}).get("labels", [])}
+    rows = []
+    for i, c in enumerate(chunk):
+        lab = by_n.get(i + 1)
+        if lab:
+            rows.append({"cid": c["cid"], "opinion": lab["product_opinion"],
+                         "delivery_problem": bool(lab["delivery_problem"])})
+    return rows
+
+
+def assemble(labels_paths: list[Path]) -> None:
+    """Keep a candidate only if every labels file labeled it and agrees with its spec."""
     cands = {c["cid"]: c for c in _read_jsonl(CANDIDATES)}
-    labels = {r["cid"]: r for r in _read_jsonl(DATA_DIR / "review_labels.jsonl")}
+    label_sets = [{r["cid"]: r for r in _read_jsonl(p)} for p in labels_paths]
     seen: set[str] = set()
     pool, rejected = [], {"opinion": 0, "delivery": 0, "duplicate": 0, "unlabeled": 0}
     for cid, c in sorted(cands.items()):
-        lab = labels.get(cid)
-        if not lab:
+        labs = [ls.get(cid) for ls in label_sets]
+        if not all(labs):
             rejected["unlabeled"] += 1
             continue
-        if lab["opinion"] != c["opinion"]:
+        if any(lab["opinion"] != c["opinion"] for lab in labs):
             rejected["opinion"] += 1
             continue
-        if lab["delivery_problem"] != (c["delivery"] == "problem"):
+        if any(lab["delivery_problem"] != (c["delivery"] == "problem") for lab in labs):
             rejected["delivery"] += 1
             continue
         key = re.sub(r"\W+", " ", c["text"].lower()).strip()
@@ -228,6 +244,11 @@ def main() -> int:
     p.add_argument("--label-batch", type=int, default=20)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--stage", choices=["all", "generate", "label", "assemble"], default="all")
+    p.add_argument("--labels-file", default="review_labels.jsonl",
+                   help="labels written by this run (one file per labeling model)")
+    p.add_argument("--assemble-from", nargs="+", default=None,
+                   help="labels files that must all agree (default: --labels-file)")
+    p.add_argument("--workers", type=int, default=1, help="parallel labeling calls (CLI models)")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -243,10 +264,10 @@ def main() -> int:
         generate(client, "_gen", args.candidates, args.gen_batch, args.seed)
     if args.stage in ("all", "label"):
         print("stage 2: label")
-        label(client, "_label", args.label_batch)
+        label(client, "_label", args.label_batch, DATA_DIR / args.labels_file, args.workers)
     if args.stage in ("all", "label", "assemble"):
         print("stage 3: assemble")
-        assemble()
+        assemble([DATA_DIR / f for f in (args.assemble_from or [args.labels_file])])
     return 0
 
 
