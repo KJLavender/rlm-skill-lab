@@ -1,0 +1,31 @@
+# Model aliases. Code asks for a role ("root", "sub"), the config decides
+# which backend and model serve it. Env vars override the model names:
+#   RLM_ROOT_MODEL, RLM_SUB_MODEL
+models:
+  root:
+    backend: claude_cli
+    model: sonnet
+    effort: medium
+  sub:
+    backend: ollama
+    model: qwen3.5:9b
+    num_ctx: 16384
+    think: false
+    keep_alive: 30m   # keep the model in VRAM so cold loads don't skew latency
+
+backends:
+  claude_cli:
+    timeout_s: 300
+  ollama:
+    base_url: http://127.0.0.1:11434
+    timeout_s: 600
+
+budget:
+  max_steps: 20
+  max_depth: 1
+  max_subcalls: 50
+  max_cost_usd_per_query: 0.5
+  max_cost_usd_per_experiment: 5.0
+
+trace:
+  dir: traces

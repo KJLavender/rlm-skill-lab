@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Run outputs
+traces/*
+!traces/.gitkeep
+
+# Local overrides
+configs/*.local.yaml
+.env
+
+# Planning docs stay local
+PLAN.md
+PLANS.md
+plan.md
+*-plan.md
+*_plan.md
+plans/
+*計畫*.md
