@@ -14,9 +14,11 @@ The later goal is to train those skills back into a small model and check whethe
 Done so far:
 
 - Phase 0: a shared LLM client, a per-call trace log, and a YAML config.
-- Phase 1: a minimal RLM loop (recursion depth 1), a REPL that runs in its own process, synthetic test tasks, and a trace viewer.
-
-The skill bank and training come later.
+- Phase 1: a minimal RLM loop, a REPL that runs in its own process, synthetic test tasks, and a trace viewer.
+- Phase 2 (partly): recursion depth 2 and local root models are supported; only the all-Claude setting has been measured so far.
+- Phase 3: a skill bank built from earlier runs, compared with no memory and with raw past runs. Its goal was not met (see below).
+- Phase 4 (code and data only): training data and a QLoRA trainer are ready; training has not been run yet.
+- Phase 5: a Docker sandbox, with a Kubernetes executor left as an interface.
 
 ## Requirements
 
@@ -111,6 +113,42 @@ Root model Sonnet, sub-model Haiku, both through the Claude CLI. 3 seeds per row
 When the context is 4x the direct window, RLM gets every answer right and costs about 1/8 as much. One caveat: the root model solved all of these with regex and plain Python, and never called the sub-model. These two tasks do not test sub-calls.
 
 The `reviews` task was added to force sub-calls, but it did not: on 400K characters (2,762 reviews) the root model split the reviews into clauses, replaced product names and numbers with placeholders, found only 92 distinct sentence patterns, labeled those itself and counted with regex. It got 2/2 right at about $0.10 per query, while direct calls scored 0/2. Any data built from templates can be reverse-engineered this way, so a task that really needs sub-calls has to use text without a small set of templates.
+
+### A task that needs sub-calls: `reviews_llm`
+
+To stop the template trick, `evals/build_review_pool.py` had the local `qwen3.5:4b` write 2,607 short reviews from per-review specs (product, opinion, whether delivery went wrong, tone such as "mentions one good point but is clearly negative"). Claude Haiku then labeled each one without seeing the spec, and reviews where the label and spec disagreed were dropped, leaving 2,388 (`evals/data/review_pool.jsonl`). On 120 reviews also labeled by `qwen3.5:9b`, the two labelers agreed on 119. Train and heldout use different products, and ask different questions: train counts negative reviews, heldout counts reviews with a delivery problem.
+
+These reviews have no small set of sentence patterns, so the root model has to send them to the sub-model. It is also hard: with Sonnet as root and Haiku as sub-model, 100K characters (about 450 reviews), the answers were short by 9 to 27 reviews in all three runs (score 0.03 on average). The sub-calls usually asked "return only the IDs of negative reviews", and that format drops items.
+
+## Skill bank (Phase 3)
+
+`skills/` turns earlier runs into short strategy notes ("skills") and puts the relevant ones into the root model's system prompt:
+
+1. Collect runs from traces and mark them right or wrong using the eval results (`skills/trajectories.py`).
+2. Ask the root model to write skills: steps that worked from successful runs, mistakes to avoid from failed ones (`skills/distill.py`).
+3. Merge near-duplicates by embedding similarity (bge-m3 via Ollama), rank by similarity with a small bonus for a good track record, and drop skills that keep failing (`skills/bank.py`).
+4. Only `train` runs feed the bank. Outcome stats are updated only with `--update-bank`, used on train runs.
+
+```bash
+uv run python -m skills.build_bank --runs <eval run ids> --bank skills/data/bank.json
+uv run python -m evals.run_eval --tasks reviews_llm --variant heldout --memory skills --bank skills/data/bank.json ...
+uv run python -m evals.run_eval ... --memory raw --raw-runs <eval run ids>   # raw past runs as few-shot
+```
+
+Result on `reviews_llm` heldout (Haiku as root and sub-model, 100K and 200K characters, 6 seeds each, 12 runs per row):
+
+| Memory | Mean score | Exactly right | Memory text in prompt | Root input tokens | Cost per query |
+| --- | --- | --- | --- | --- | --- |
+| none | 0.46 | 0/12 | 0 | 22.5K | $0.063 |
+| raw past runs (2) | 0.61 | 2/12 | 7,785 chars | 49.9K | $0.081 |
+| skill bank (2 general + 2 task) | 0.60 | 1/12 | 2,811 chars | 42.8K | $0.080 |
+| skill bank after one more evolution round | 0.44 | 2/12 | 2,967 chars | 28.9K | $0.064 |
+
+Both kinds of memory help, by about 0.15. The skill bank uses about a third of the prompt text of raw runs, but it is not more accurate, so the Phase 3 goal (more accurate than raw runs, with fewer tokens) was only half met. One more round of evolution made it worse: the skills learned from undercounting told the model to double-check negatives, it then overcounted on every train run, and the next distillation drifted further. Learning only from failures, with no successful run to anchor it, was unstable.
+
+Two bugs were found on the way. Ranking by similarity × success rate locked in whichever skills were picked first (every question got the same four), so ranking is now similarity plus a small bonus. And the first evaluation updated skill stats with heldout outcomes, which leaks; that now needs `--update-bank`.
+
+On the template tasks the picture was different: Haiku alone already scored 1.00 at 100K and 400K, and at 1M characters raw runs (1.00) beat both no memory (0.66) and skills (0.61), because the raw runs showed Sonnet's template trick, which Haiku could copy.
 
 ## Sandbox (Phase 5)
 

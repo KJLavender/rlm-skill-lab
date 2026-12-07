@@ -14,9 +14,11 @@
 目前完成：
 
 - Phase 0：共用的 LLM client、每次呼叫的 trace 紀錄、YAML 設定檔。
-- Phase 1：最小的 RLM 迴圈（遞迴深度 1）、在獨立行程裡執行的 REPL、合成測試任務、trace viewer。
-
-技能庫和訓練還沒做。
+- Phase 1：最小的 RLM 迴圈、在獨立行程裡執行的 REPL、合成測試任務、trace viewer。
+- Phase 2（部分）：支援遞迴深度 2 和用本機模型當根模型；目前只量了全部用 Claude 的那組設定。
+- Phase 3：從過去的執行整理出技能庫，跟「無記憶」和「原始軌跡」比較。目標沒有達成（見下面）。
+- Phase 4（只有程式和資料）：訓練資料和 QLoRA 訓練程式都準備好了，還沒開始訓練。
+- Phase 5：Docker sandbox；Kubernetes 執行器只留介面。
 
 ## 需要的環境
 
@@ -111,6 +113,42 @@ uv run python tools/trace_viewer/view.py traces/<run_id>.jsonl --full
 context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是 1/8。但要注意：根模型這幾題全部用 regex 和一般 Python 就解完了，一次子呼叫都沒用。這兩種任務測不到子呼叫。
 
 後來加了 `reviews` 想逼它用子呼叫，結果還是沒有：在 400K 字元（2,762 則評論）上，根模型把評論拆成子句、把商品名稱和數字換成佔位符號，發現只有 92 種句型，自己判斷完再用 regex 計數。2 題全對，每題約 $0.10；直接呼叫是 0/2。用模板產生的資料都可以被這樣反推，所以真的需要子呼叫的任務，文字不能只來自一小組模板。
+
+### 真的需要子呼叫的任務：`reviews_llm`
+
+為了擋掉反推模板的做法，`evals/build_review_pool.py` 讓本機的 `qwen3.5:4b` 依照每則的規格寫了 2,607 則短評論，規格包括商品、好評或負評、有沒有運送問題、語氣（例如「提到一個優點，但整體明顯是負評」）。接著讓 Claude Haiku 在看不到規格的情況下標註，標註跟規格不一致的就丟掉，剩下 2,388 則（`evals/data/review_pool.jsonl`）。其中 120 則也用 `qwen3.5:9b` 標過，兩個模型有 119 則一致。train 和 heldout 用的商品不同，問題也不同：train 問負評有幾則，heldout 問有運送問題的有幾則。
+
+這些評論沒有一小組固定句型，所以根模型只能把評論交給子模型判斷。這個任務也很難：根模型 Sonnet、子模型 Haiku、100K 字元（約 450 則評論）時，三次都少算了 9 到 27 則（平均分數 0.03）。根模型的子呼叫多半要求「只回傳負評的編號」，這種格式很容易漏掉。
+
+## 技能庫（Phase 3）
+
+`skills/` 會把過去的執行整理成簡短的策略筆記（「技能」），再把相關的技能放進根模型的 system prompt：
+
+1. 從 trace 收集每次執行，依評測結果標成功或失敗（`skills/trajectories.py`）。
+2. 請根模型寫技能：成功的整理成「怎麼做」，失敗的整理成「要避開什麼」（`skills/distill.py`）。
+3. 用 embedding 相似度（Ollama 上的 bge-m3）合併重複的技能；檢索時以相似度排序，成效好的技能只加一點分；一直失敗的技能會被淘汰（`skills/bank.py`）。
+4. 技能庫只能從 `train` 的執行學。成效統計只有加 `--update-bank` 時才會更新，而且只在 train 上用。
+
+```bash
+uv run python -m skills.build_bank --runs <評測 run id> --bank skills/data/bank.json
+uv run python -m evals.run_eval --tasks reviews_llm --variant heldout --memory skills --bank skills/data/bank.json ...
+uv run python -m evals.run_eval ... --memory raw --raw-runs <評測 run id>   # 用原始軌跡當 few-shot
+```
+
+`reviews_llm` heldout 的結果（根模型和子模型都是 Haiku，100K 和 200K 字元各 6 個 seed，每列 12 次）：
+
+| 記憶 | 平均分數 | 完全答對 | prompt 裡的記憶文字 | 根模型 input tokens | 每題成本 |
+| --- | --- | --- | --- | --- | --- |
+| 無 | 0.46 | 0/12 | 0 | 22.5K | $0.063 |
+| 原始軌跡（2 筆） | 0.61 | 2/12 | 7,785 字元 | 49.9K | $0.081 |
+| 技能庫（2 個通用 + 2 個任務專屬） | 0.60 | 1/12 | 2,811 字元 | 42.8K | $0.080 |
+| 技能庫再演化一輪後 | 0.44 | 2/12 | 2,967 字元 | 28.9K | $0.064 |
+
+兩種記憶都有幫助，大約高 0.15。技能庫用的 prompt 文字只有原始軌跡的三分之一左右，但準確率沒有比較高，所以 Phase 3 的目標（比原始軌跡準，而且 token 更少）只達成一半。再演化一輪反而變差：從「少算」學到的技能叫模型重新檢查負評，結果 train 上每次都多算，下一輪蒸餾又往更偏的方向走。只從失敗學、沒有成功的例子可以對照時，演化不穩定。
+
+過程中找到兩個 bug。一是用「相似度 × 成功率」排序，會讓最先被選到的技能一直被選（每個問題都拿到同樣 4 個），現在改成相似度加上一點成效分數。二是第一次評測時用 heldout 的結果更新了技能統計，這是資料洩漏，現在要加 `--update-bank` 才會更新。
+
+在模板產生的任務上情況不同：Haiku 不靠記憶在 100K 和 400K 就已經全對；到 1M 字元時，原始軌跡（1.00）贏過無記憶（0.66）和技能庫（0.61），因為原始軌跡裡有 Sonnet 反推模板的做法，Haiku 可以直接照抄。
 
 ## Sandbox（Phase 5）
 
