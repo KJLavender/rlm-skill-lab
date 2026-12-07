@@ -19,18 +19,42 @@ import time
 from pathlib import Path
 
 
+IM_START = "<|im_start|>"
+EMPTY_THINK = "<think>\n\n</think>\n\n"
+
+
 def tokenize_conversation(tok, messages: list[dict], max_len: int) -> dict | None:
-    """input_ids + labels where only assistant tokens are learned (-100 elsewhere)."""
+    """input_ids + labels where only assistant replies are learned (-100 elsewhere).
+
+    The conversation is rendered once with the chat template (ChatML), then split at
+    <|im_start|>. Rendering prefixes one turn at a time does not work for Qwen3: its
+    template formats earlier assistant turns differently once later turns exist.
+    The empty <think></think> block the template adds is masked too; at inference it
+    is already part of the prompt (enable_thinking=False).
+    """
+    text = tok.apply_chat_template(messages, tokenize=False, enable_thinking=False)
     ids: list[int] = []
     labels: list[int] = []
-    for i, m in enumerate(messages):
-        prefix = tok.apply_chat_template(messages[: i + 1], tokenize=False, enable_thinking=False)
-        full = tok(prefix, add_special_tokens=False)["input_ids"]
-        new = full[len(ids):]
-        if full[: len(ids)] != ids:  # template re-rendered earlier turns differently
-            return None
-        ids = full
-        labels += new if m["role"] == "assistant" else [-100] * len(new)
+    parts = text.split(IM_START)
+    if parts[0]:
+        pre = tok(parts[0], add_special_tokens=False)["input_ids"]
+        ids += pre
+        labels += [-100] * len(pre)
+    for part in parts[1:]:
+        if part.startswith("assistant\n"):
+            head = IM_START + "assistant\n"
+            body = part[len("assistant\n"):]
+            if body.startswith(EMPTY_THINK):
+                head += EMPTY_THINK
+                body = body[len(EMPTY_THINK):]
+            head_ids = tok(head, add_special_tokens=False)["input_ids"]
+            body_ids = tok(body, add_special_tokens=False)["input_ids"]
+            ids += head_ids + body_ids
+            labels += [-100] * len(head_ids) + body_ids
+        else:
+            seg = tok(IM_START + part, add_special_tokens=False)["input_ids"]
+            ids += seg
+            labels += [-100] * len(seg)
     if len(ids) > max_len:
         return None
     return {"input_ids": ids, "labels": labels}

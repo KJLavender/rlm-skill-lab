@@ -132,17 +132,23 @@ def test_sft_sample_strips_guidance_and_masks_only_assistant():
     assert s["messages"][0]["content"] == "ROOT SYSTEM" and "<skills>" not in s["messages"][0]["content"]
     assert s["messages"][3]["content"].endswith("[truncated]")
 
-    class CharTok:  # one token per character, template = "<role>content|"
+    class CharTok:  # one token per character, ChatML template like Qwen3
         def apply_chat_template(self, msgs, tokenize=False, enable_thinking=False):
-            return "".join(f"<{m['role'][0]}>{m['content']}|" for m in msgs)
+            out = ""
+            for m in msgs:
+                think = "<think>\n\n</think>\n\n" if m["role"] == "assistant" else ""
+                out += f"<|im_start|>{m['role']}\n{think}{m['content']}<|im_end|>\n"
+            return out
 
         def __call__(self, text, add_special_tokens=False):
             return {"input_ids": [ord(c) for c in text]}
 
     enc = tokenize_conversation(CharTok(), [{"role": "user", "content": "hi"},
-                                            {"role": "assistant", "content": "ok"}], 100)
+                                            {"role": "assistant", "content": "ok"}], 1000)
     learned = "".join(chr(i) for i, lab in zip(enc["input_ids"], enc["labels"]) if lab != -100)
-    assert learned == "<a>ok|"
+    assert learned == "ok<|im_end|>\n"
+    assert len(enc["input_ids"]) == len(CharTok().apply_chat_template([{"role": "user", "content": "hi"},
+                                                                       {"role": "assistant", "content": "ok"}]))
     assert tokenize_conversation(CharTok(), [{"role": "user", "content": "x" * 200}], 50) is None
 
 
