@@ -55,6 +55,7 @@ class LocalExecutor:
             self._proc.kill()
             self._proc.wait(timeout=10)
         self._proc = None
+        self._after_close()
 
     def __enter__(self):
         return self
@@ -62,16 +63,23 @@ class LocalExecutor:
     def __exit__(self, *exc):
         self.close()
 
+    # Subclasses (DockerExecutor) override these two to run the worker elsewhere.
+    def _worker_command(self) -> tuple[list[str], dict]:
+        return [self.python, "-I", "-u", str(WORKER)], {"cwd": self._workdir, "env": _minimal_env()}
+
+    def _after_close(self) -> None:
+        pass
+
     def _spawn(self) -> None:
         self.close()
         self._lines = queue.Queue()
+        cmd, extra = self._worker_command()
         self._proc = subprocess.Popen(
-            [self.python, "-I", "-u", str(WORKER)],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=self._workdir,
-            env=_minimal_env(),
+            **extra,
         )
         # Each pump writes to the queue of its own process, so a dying old worker
         # cannot push its end-of-stream marker into the new worker's queue.

@@ -36,5 +36,10 @@ rlm:
   max_parallel_subcalls: 4   # threads for llm_query_batched
 
 executor:
-  kind: local
+  kind: local                # local | docker (k8s is interface-only)
   timeout_s: 120             # per code block, not counting time waiting on sub-calls
+  docker:                    # used when kind: docker
+    docker_cmd: wsl.exe -e docker   # on Linux/macOS: docker
+    image: python:3.12-slim
+    memory: 512m
+    cpus: 1.0

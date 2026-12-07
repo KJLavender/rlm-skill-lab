@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from typing import Callable
 
-from executors import Executor, LocalExecutor
+from executors import Executor, make_executor
 from llm import BudgetExceeded, LLMClient, LLMError
 from llm.config import Config
 from llm.types import ModelSpec
@@ -35,6 +35,8 @@ class RLMSettings:
     exec_timeout_s: float = 120
     root_retries: int = 1
     nested_max_steps: int = 8  # step limit for an RLM started by a depth>1 sub-call
+    executor_kind: str = "local"  # local | docker | k8s
+    executor_options: dict = field(default_factory=dict)  # e.g. docker_cmd, image, memory
 
     @classmethod
     def from_config(cls, cfg: Config, **overrides) -> "RLMSettings":
@@ -47,9 +49,12 @@ class RLMSettings:
             max_subcalls=b.max_subcalls,
             max_cost_usd=b.max_cost_usd_per_query,
             exec_timeout_s=exec_cfg.get("timeout_s", cls.exec_timeout_s),
+            executor_kind=exec_cfg.get("kind", "local"),
             **{k: v for k, v in rlm_cfg.items() if k in cls.__dataclass_fields__},
         )
         values.update(overrides)
+        if "executor_options" not in overrides:
+            values["executor_options"] = dict(exec_cfg.get(values["executor_kind"]) or {})
         return cls(**values)
 
 
@@ -182,7 +187,7 @@ class RLM:
         self.sub = sub
         self.settings = settings or RLMSettings.from_config(client.config)
         self.executor_factory = executor_factory or (
-            lambda s: LocalExecutor(timeout_s=s.exec_timeout_s)
+            lambda s: make_executor(s.executor_kind, s.exec_timeout_s, **s.executor_options)
         )
         self.depth = depth
         self.parent_id = parent_id
