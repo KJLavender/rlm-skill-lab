@@ -83,6 +83,9 @@ def root_char_limit(spec: ModelSpec) -> int | None:
         return int(spec.options["max_prompt_chars"])
     if spec.backend == "ollama":
         return max(4000, (int(spec.options.get("num_ctx", 2048)) - 2048) * 2)
+    if spec.backend == "hf":
+        ctx = int(spec.options.get("max_context_tokens", 8192))
+        return max(4000, (ctx - int(spec.options.get("max_new_tokens", 1024))) * 2)
     return None
 
 

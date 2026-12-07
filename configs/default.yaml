@@ -12,6 +12,13 @@ models:
     num_ctx: 16384
     think: false
     keep_alive: 30m   # keep the model in VRAM so cold loads don't skew latency
+  student:            # Phase 4: small model run in-process (needs: uv sync --group train)
+    backend: hf
+    model: Qwen/Qwen3-1.7B
+    # adapter: training/runs/qwen3-1.7b-rlm   # LoRA adapter after SFT
+    max_new_tokens: 1024
+    max_context_tokens: 8192
+    temperature: 0
 
 backends:
   claude_cli:

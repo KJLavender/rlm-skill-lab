@@ -108,3 +108,39 @@ def test_distill_parses_structured_output(tmp_path):
     assert [s.title for s in skills] == ["Batch it", "Check"]
     assert skills[0].task_tags == ["reviews_llm"] and skills[1].task_tags == []
     assert skills[0].source_runs == ["a"]
+
+
+def test_sft_sample_strips_guidance_and_masks_only_assistant():
+    from skills.trajectories import Trajectory
+    from training.build_sft_data import trajectory_to_sample
+    from training.sft import tokenize_conversation
+
+    system = "ROOT SYSTEM\n\n" + render_guidance([skill("T", "w")])
+    t = Trajectory("a", "Q", 10, "r", "s", [{"step": 1}, {"step": 2}], {"answer": "1"}, score=1.0)
+    t.root_calls = [
+        {"metadata": {"step": 1}, "messages": [{"role": "system", "content": system},
+                                               {"role": "user", "content": "task"}], "response": "r1"},
+        {"metadata": {"step": 2}, "messages": [{"role": "system", "content": system},
+                                               {"role": "user", "content": "task"},
+                                               {"role": "assistant", "content": "r1"},
+                                               {"role": "user", "content": "out" * 2000}],
+         "response": "FINAL"},
+    ]
+    s = trajectory_to_sample(t)
+    roles = [m["role"] for m in s["messages"]]
+    assert roles == ["system", "user", "assistant", "user", "assistant"]
+    assert s["messages"][0]["content"] == "ROOT SYSTEM" and "<skills>" not in s["messages"][0]["content"]
+    assert s["messages"][3]["content"].endswith("[truncated]")
+
+    class CharTok:  # one token per character, template = "<role>content|"
+        def apply_chat_template(self, msgs, tokenize=False, enable_thinking=False):
+            return "".join(f"<{m['role'][0]}>{m['content']}|" for m in msgs)
+
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [ord(c) for c in text]}
+
+    enc = tokenize_conversation(CharTok(), [{"role": "user", "content": "hi"},
+                                            {"role": "assistant", "content": "ok"}], 100)
+    learned = "".join(chr(i) for i, lab in zip(enc["input_ids"], enc["labels"]) if lab != -100)
+    assert learned == "<a>ok|"
+    assert tokenize_conversation(CharTok(), [{"role": "user", "content": "x" * 200}], 50) is None

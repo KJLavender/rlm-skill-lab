@@ -7,6 +7,7 @@ import threading
 from typing import Any
 
 from llm.backends import Backend, ClaudeCliBackend, OllamaBackend
+from llm.backends.hf import HFBackend
 from llm.config import Config, load_config
 from llm.trace import TraceLogger, new_id
 from llm.types import Completion, Message, ModelSpec
@@ -25,6 +26,7 @@ def build_backends(config: Config) -> dict[str, Backend]:
             base_url=ollama_cfg.get("base_url", "http://127.0.0.1:11434"),
             timeout_s=ollama_cfg.get("timeout_s", 600),
         ),
+        "hf": HFBackend(),  # torch is only imported on first use
     }
 
 
