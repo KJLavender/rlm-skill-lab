@@ -33,6 +33,11 @@ class Config:
     backends: dict[str, dict[str, Any]] = field(default_factory=dict)
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     trace_dir: Path = PROJECT_ROOT / "traces"
+    # Other top-level sections (rlm, executor, eval, ...) as plain dicts.
+    extras: dict[str, Any] = field(default_factory=dict)
+
+
+_CORE_SECTIONS = {"models", "backends", "budget", "trace"}
 
 
 def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | None = None) -> Config:
@@ -62,4 +67,5 @@ def load_config(path: str | os.PathLike | None = None, env: dict[str, str] | Non
         backends=raw.get("backends") or {},
         budget=BudgetConfig(**(raw.get("budget") or {})),
         trace_dir=trace_dir,
+        extras={k: v for k, v in raw.items() if k not in _CORE_SECTIONS},
     )

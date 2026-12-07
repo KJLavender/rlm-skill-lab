@@ -11,7 +11,12 @@
 
 ## 目前進度
 
-只完成 Phase 0：共用的 LLM client、每次呼叫的 trace 紀錄、YAML 設定檔。RLM 迴圈、技能庫和訓練都還沒做。
+目前完成：
+
+- Phase 0：共用的 LLM client、每次呼叫的 trace 紀錄、YAML 設定檔。
+- Phase 1：最小的 RLM 迴圈（遞迴深度 1）、在獨立行程裡執行的 REPL、合成測試任務、trace viewer。
+
+技能庫和訓練還沒做。
 
 ## 需要的環境
 
@@ -50,6 +55,60 @@ uv run python scripts/smoke_backends.py
 
 它會把同一段 prompt 送給 Claude Sonnet、Claude Haiku 和本機模型，再檢查 trace 檔，最後印出 `PASS` 或 `FAIL`。
 
+## 跑一次 RLM
+
+```python
+import rlm
+
+result = rlm.completion(long_text, "How many orders were refunded?", sub="claude_cli:haiku")
+print(result.answer, result.steps, result.subcalls, result.cost_usd)
+```
+
+過程是這樣：
+
+1. `long_text` 會載入一個獨立的 Python 行程，變成變數 `context`。根模型只看得到它的長度和前 1,000 個字元。
+2. 根模型回覆 ```` ```repl ```` 程式碼區塊，程式在那個行程裡執行，印出來的結果（截到 10,000 字元）再傳回給根模型。
+3. 程式裡可以用 `llm_query(prompt)` 和 `llm_query_batched(prompts)` 問子模型。這些呼叫會回到主程式，由主程式實際去呼叫 LLM。REPL 行程本身沒有任何憑證，也不能直接呼叫 LLM。
+4. 程式呼叫 `FINAL(answer)` 或 `FINAL_VAR(name)` 就結束；碰到步數、子呼叫數或單次成本上限也會停（見設定檔的 `budget`）。
+
+一段程式跑超過 `executor.timeout_s`（等子呼叫的時間不算）會被強制結束，REPL 重開，只保留 `context`。送給 Ollama 子模型的 prompt 如果超過它的 `num_ctx` 會直接被拒絕，因為 Ollama 遇到太長的 prompt 會默默截掉前面。
+
+## 評測
+
+```bash
+uv run python -m evals.run_eval --tasks needle aggregation \
+    --lengths 50000 400000 --seeds 0 1 2 --sub claude_cli:haiku --max-cost 4
+```
+
+任務都是程式產生的（`evals/tasks.py`），不用下載資料：
+
+- `needle`：一段很長的填充文字裡藏了一組代碼。
+- `aggregation`：幾千筆購買紀錄，問某個類別有幾筆。紀錄裡沒寫類別，要從商品名稱判斷。
+
+每種任務都有 `train` 和 `heldout` 兩個變體，用詞不同。直接呼叫的對照組會把 context 截到 `--direct-window-chars`（預設 100,000 字元）再送給根模型，模擬 window 不夠大的模型。結果存在 `evals/results/`。
+
+查看一次執行的過程：
+
+```bash
+uv run python tools/trace_viewer/view.py            # 最新的 trace
+uv run python tools/trace_viewer/view.py traces/<run_id>.jsonl --full
+```
+
+會用樹狀圖印出每一步的程式碼、輸出和子呼叫。
+
+### Phase 1 結果
+
+根模型 Sonnet、子模型 Haiku，都走 Claude CLI。每列 3 個 seed，成本是 CLI 的估算值。
+
+| 任務 | Context 長度 | 直接呼叫（只看前 100K 字元） | RLM | 直接呼叫成本 | RLM 成本 |
+| --- | --- | --- | --- | --- | --- |
+| needle | 50K 字元 | 3/3 | 3/3 | $0.068 | $0.017 |
+| needle | 400K 字元 | 2/3 | 3/3 | $0.130 | $0.017 |
+| aggregation | 50K 字元 | 3/3 | 3/3 | $0.109 | $0.023 |
+| aggregation | 400K 字元 | 0/3 | 3/3 | $0.209 | $0.025 |
+
+context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是 1/8。但要注意：根模型這幾題全部用 regex 和一般 Python 就解完了，一次子呼叫都沒用。這兩種任務測不到子呼叫，下一步要加一個需要子呼叫的任務。
+
 ## 設定
 
 `configs/default.yaml` 決定每個別名用哪個後端和模型、預算上限，以及 trace 存在哪裡。可以用環境變數覆蓋：
@@ -69,11 +128,15 @@ uv run python scripts/smoke_backends.py
 ## 目錄
 
 ```
-configs/   YAML 設定檔
-llm/       client、後端（claude_cli、ollama）、trace 紀錄、設定讀取
-scripts/   跨後端的煙霧測試
-tests/     單元測試
-traces/    JSONL 紀錄（不進 git）
+configs/             YAML 設定檔
+llm/                 client、後端（claude_cli、ollama）、trace 紀錄、設定讀取
+rlm/                 RLM 迴圈、根模型 prompt、程式碼區塊解析
+executors/           REPL 行程（local.py）和它執行的 worker（_worker.py）
+evals/               任務產生器和評測腳本
+tools/trace_viewer/  把 trace 印成樹狀圖
+scripts/             跨後端的煙霧測試
+tests/               單元測試
+traces/              JSONL 紀錄（不進 git）
 ```
 
 ## 參考資料

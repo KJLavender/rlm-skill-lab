@@ -82,6 +82,7 @@ class LLMClient:
 
         call_id = new_id("call")
         record: dict[str, Any] = {
+            "type": "llm_call",
             "call_id": call_id,
             "parent_id": parent_id,
             "depth": depth,

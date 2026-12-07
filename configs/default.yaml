@@ -29,3 +29,12 @@ budget:
 
 trace:
   dir: traces
+
+rlm:
+  preview_chars: 1000        # how much of `context` the root model sees up front
+  output_chars: 10000        # REPL output per block shown back to the root model
+  max_parallel_subcalls: 4   # threads for llm_query_batched
+
+executor:
+  kind: local
+  timeout_s: 120             # per code block, not counting time waiting on sub-calls
