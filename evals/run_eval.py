@@ -70,9 +70,13 @@ class Memory:
         self.raw = []
         if mode == "raw":
             traces, results = default_paths(raw_runs)
-            self.raw = [t for t in load_trajectories(traces, results) if t.success and t.variant == "train"]
+            # Raw memory is few-shot with the original runs, right or wrong: each rendered
+            # trajectory ends with the correct answer and its score, so a failed run still
+            # shows what went wrong. Among equally similar runs the best-scoring come first.
+            self.raw = [t for t in load_trajectories(traces, results)
+                        if t.variant == "train" and t.score is not None]
             if not self.raw:
-                raise SystemExit("raw memory: no successful train trajectories in --raw-runs")
+                raise SystemExit("raw memory: no scored train trajectories in --raw-runs")
             for t, e in zip(self.raw, embedder.embed([t.query for t in self.raw])):
                 t.embedding = e
 
@@ -82,7 +86,8 @@ class Memory:
             return render_guidance(picked) or None, [s.id for s in picked]
         if self.mode == "raw":
             q = self.embedder.embed([query])[0]
-            picked = sorted(self.raw, key=lambda t: cosine(q, t.embedding), reverse=True)[: self.k]
+            picked = sorted(self.raw, key=lambda t: (round(cosine(q, t.embedding), 3), t.score),
+                            reverse=True)[: self.k]
             body = "\n\n".join(f"### Earlier run {i + 1}\n{t.render(4000)}" for i, t in enumerate(picked))
             text = (f"{GUIDANCE_START}\nRecords of earlier runs on similar tasks, for reference.\n\n"
                     f"{body}\n{GUIDANCE_END}")
