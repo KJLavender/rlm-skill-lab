@@ -10,9 +10,11 @@ type. Later phases (SkillBank) may only learn from "train".
 
 from __future__ import annotations
 
+import json
 import random
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 # ---------------------------------------------------------------- shared pieces
@@ -288,6 +290,56 @@ def make_reviews(target_chars: int, seed: int, variant: str = "train") -> Task:
 
 
 GENERATORS["reviews"] = make_reviews
+
+
+# ---------------------------------------------------------------- reviews_llm (semantic, no templates)
+#
+# Same questions as `reviews`, but the text comes from evals/data/review_pool.jsonl:
+# LLM-written reviews whose labels were confirmed by a second model (see
+# evals/build_review_pool.py). Train and heldout use disjoint product sets.
+
+REVIEW_POOL = Path(__file__).resolve().parent / "data" / "review_pool.jsonl"
+_pool_cache: list[dict] | None = None
+
+
+def load_review_pool() -> list[dict]:
+    global _pool_cache
+    if _pool_cache is None:
+        if not REVIEW_POOL.exists():
+            raise FileNotFoundError(f"{REVIEW_POOL} missing; run: python -m evals.build_review_pool")
+        with open(REVIEW_POOL, encoding="utf-8") as f:
+            _pool_cache = [json.loads(line) for line in f if line.strip()]
+    return _pool_cache
+
+
+def make_reviews_llm(target_chars: int, seed: int, variant: str = "train") -> Task:
+    rng = random.Random(f"reviews_llm-{variant}-{target_chars}-{seed}")
+    pool = [r for r in load_review_pool() if r["split"] == variant]
+    order: list[dict] = []
+    lines, size, n_negative, n_delivery = [], 0, 0, 0
+    while size < target_chars:
+        if not order:  # draw without replacement; reshuffle when the pool runs out
+            order = pool[:]
+            rng.shuffle(order)
+        r = order.pop()
+        day = f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
+        lines.append(f"Review {len(lines) + 1} ({day}): {r['text']}")
+        size += len(lines[-1]) + 1
+        n_negative += r["opinion"] == "negative"
+        n_delivery += bool(r["delivery_problem"])
+    if variant == "train":
+        query = ("How many reviews are overall negative about the product itself "
+                 "(ignore comments about delivery)? Answer with a single integer.")
+        gold = n_negative
+    else:
+        query = ("How many reviews report a delivery problem (late, damaged, missing items, "
+                 "wrong address, or left outside)? Answer with a single integer.")
+        gold = n_delivery
+    return Task("reviews_llm", variant, target_chars, seed, "\n".join(lines), query, str(gold),
+                _soft_count(gold))
+
+
+GENERATORS["reviews_llm"] = make_reviews_llm
 
 
 def make_task(task: str, target_chars: int, seed: int, variant: str = "train") -> Task:

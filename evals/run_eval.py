@@ -97,13 +97,16 @@ def main() -> int:
     p.add_argument("--direct-window-chars", type=int, default=100_000,
                    help="direct calls only see this many characters (simulated window)")
     p.add_argument("--max-cost", type=float, default=None, help="cap for the whole run (USD)")
+    p.add_argument("--max-depth", type=int, default=None, help="RLM recursion depth (default: config)")
+    p.add_argument("--label", default="", help="name of this setting, e.g. A/B/C/D in Phase 2")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     client = LLMClient()
     if args.max_cost is not None:
         client.config.budget.max_cost_usd_per_experiment = args.max_cost
-    settings = RLMSettings.from_config(client.config)
+    overrides = {"max_depth": args.max_depth} if args.max_depth else {}
+    settings = RLMSettings.from_config(client.config, **overrides)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = RESULTS_DIR / f"{client.run_id}.jsonl"
@@ -126,6 +129,8 @@ def main() -> int:
                         stop = True
                         break
                     row = {
+                        "label": args.label, "root": args.root, "sub": args.sub,
+                        "max_depth": settings.max_depth,
                         "task_id": task.id, "task": task.task, "variant": task.variant,
                         "target_chars": length, "context_chars": len(task.context), "seed": seed,
                         "method": method, "gold": task.gold, "score": task.score(r["answer"]), **r,

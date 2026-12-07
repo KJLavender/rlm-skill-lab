@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Callable
 
 from executors import Executor, LocalExecutor
@@ -34,6 +34,7 @@ class RLMSettings:
     max_parallel_subcalls: int = 4
     exec_timeout_s: float = 120
     root_retries: int = 1
+    nested_max_steps: int = 8  # step limit for an RLM started by a depth>1 sub-call
 
     @classmethod
     def from_config(cls, cfg: Config, **overrides) -> "RLMSettings":
@@ -62,6 +63,57 @@ class RLMResult:
     latency_s: float
     rlm_id: str
     error: str | None = None
+
+
+def root_char_limit(spec: ModelSpec) -> int | None:
+    """How many characters of conversation the root model can take, or None for no limit.
+
+    Only Ollama needs this: past num_ctx it silently drops the start of the prompt,
+    which would remove the system prompt. Same ~2 chars/token estimate as below,
+    keeping 2048 tokens for the reply.
+    """
+    if "max_prompt_chars" in spec.options:
+        return int(spec.options["max_prompt_chars"])
+    if spec.backend == "ollama":
+        return max(4000, (int(spec.options.get("num_ctx", 2048)) - 2048) * 2)
+    return None
+
+
+def fit_messages(messages: list[dict], limit: int | None) -> list[dict]:
+    """Drop the oldest steps so the conversation fits in `limit` characters.
+
+    Keeps the system prompt, the first user message (the task) and as many of the most
+    recent assistant/user step pairs as fit. A note tells the model steps were left out;
+    their REPL variables still exist.
+    """
+    def size(ms):
+        return sum(len(m["content"]) for m in ms)
+
+    if limit is None or size(messages) <= limit:
+        return messages
+    head, steps = messages[:2], messages[2:]
+    pairs = [steps[i:i + 2] for i in range(0, len(steps), 2)]
+    kept: list[list[dict]] = []
+    budget = limit - size(head) - 200
+    for pair in reversed(pairs):
+        if size(pair) > budget:
+            break
+        kept.insert(0, pair)
+        budget -= size(pair)
+    if not kept and pairs:
+        # Even the last step is too big: keep it, cut its REPL output from the front.
+        last = [dict(m) for m in pairs[-1]]
+        overflow = size(last) - max(budget, 1000)
+        if overflow > 0 and last[-1]["role"] == "user":
+            last[-1]["content"] = "[earlier output cut]\n" + last[-1]["content"][overflow:]
+        kept = [last]
+    omitted = len(pairs) - len(kept)
+    note = dict(head[1])
+    note["content"] += (
+        f"\n\n[Note: {omitted} earlier step(s) were left out to fit the context window. "
+        "Variables they created still exist in the REPL.]"
+    )
+    return [head[0], note] + [m for pair in kept for m in pair]
 
 
 def subcall_char_limit(spec: ModelSpec) -> int:
@@ -134,8 +186,13 @@ class RLM:
         )
         self.depth = depth
         self.parent_id = parent_id
-        if self.settings.max_depth != 1:
-            raise NotImplementedError("only max_depth=1 is implemented (depth 2 is Phase 2)")
+        if self.settings.max_depth < 1:
+            raise ValueError("max_depth must be at least 1")
+
+    @property
+    def nested_subcalls(self) -> bool:
+        """True when this RLM's sub-calls are themselves RLMs (depth 2 and up)."""
+        return self.depth + 1 < self.settings.max_depth
 
     # ---- public ----
 
@@ -147,7 +204,9 @@ class RLM:
             max_cost_usd=s.max_cost_usd,
         )
         sub_spec = self.client.resolve(self.sub)
-        char_limit = subcall_char_limit(sub_spec)
+        # A nested RLM keeps its prompt in a REPL, so it is not bound by the window.
+        char_limit = 2_000_000 if self.nested_subcalls else subcall_char_limit(sub_spec)
+        root_limit = root_char_limit(self.client.resolve(self.root))
         started = time.perf_counter()
         self._log(
             "rlm_start",
@@ -157,6 +216,7 @@ class RLM:
             root=self.client.resolve(self.root).model,
             sub=sub_spec.model,
             subcall_char_limit=char_limit,
+            nested_subcalls=self.nested_subcalls,
             settings=asdict(s),
         )
 
@@ -194,7 +254,7 @@ class RLM:
                 if run.cost_usd >= s.max_cost_usd:
                     run.stop_reason = "budget"
                     break
-                reply = self._root_call(messages, run, step)
+                reply = self._root_call(fit_messages(messages, root_limit), run, step)
                 if reply is None:
                     break
                 steps = step
@@ -325,23 +385,14 @@ class RLM:
             return results
 
         parent = run.current_root_call
+        call = self._nested_rlm_call if self.nested_subcalls else self._plain_subcall
         workers = max(1, min(self.settings.max_parallel_subcalls, len(admitted)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(
-                    self.client.complete,
-                    prompts_in[i],
-                    model=self.sub,
-                    parent_id=parent,
-                    depth=self.depth + 1,
-                    metadata={"rlm_id": run.rlm_id, "kind": "sub"},
-                ): i
-                for i in admitted
-            }
+            futures = {pool.submit(call, prompts_in[i], run, parent): i for i in admitted}
             for fut in as_completed(futures):
                 i = futures[fut]
                 try:
-                    out = fut.result()
+                    text, cost = fut.result()
                 except BudgetExceeded as e:
                     with run.lock:
                         run.stop_reason = "budget"
@@ -349,9 +400,32 @@ class RLM:
                 except LLMError as e:
                     results[i] = f"{SUBCALL_ERROR} {e}"
                 else:
-                    run.add_cost(out.cost_usd)
-                    results[i] = out.text
+                    run.add_cost(cost)
+                    results[i] = text
         return results
+
+    def _plain_subcall(self, prompt: str, run: _RunState, parent: str | None) -> tuple[str, float]:
+        out = self.client.complete(
+            prompt,
+            model=self.sub,
+            parent_id=parent,
+            depth=self.depth + 1,
+            metadata={"rlm_id": run.rlm_id, "kind": "sub"},
+        )
+        return out.text, out.cost_usd
+
+    def _nested_rlm_call(self, prompt: str, run: _RunState, parent: str | None) -> tuple[str, float]:
+        """Depth>1: the sub-call is an RLM whose context is the prompt it was given."""
+        with run.lock:
+            remaining = max(0.0, run.max_cost_usd - run.cost_usd)
+        settings = replace(self.settings, max_cost_usd=remaining,
+                           max_steps=min(self.settings.max_steps, self.settings.nested_max_steps))
+        child = RLM(self.client, root=self.sub, sub=self.sub, settings=settings,
+                    executor_factory=self.executor_factory, depth=self.depth + 1, parent_id=parent)
+        res = child.completion(prompt, prompts.NESTED_QUERY)
+        if res.answer is None:
+            return f"{SUBCALL_ERROR} nested RLM stopped ({res.stopped_reason}) without an answer", res.cost_usd
+        return res.answer, res.cost_usd
 
     def _log(self, kind: str, run: _RunState, **fields) -> None:
         self.client.tracer.log(

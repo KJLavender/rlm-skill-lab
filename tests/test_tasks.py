@@ -67,3 +67,20 @@ def test_reviews_labels_and_soft_score():
     assert t.score(str(negatives + 2)) == 0.75 ** 2
     assert t.score("no number") == 0.0
     assert make_task("reviews", 40_000, 5, "heldout").query != t.query
+
+
+def test_reviews_llm_gold_matches_pool_labels():
+    from evals import tasks
+
+    if not tasks.REVIEW_POOL.exists():
+        pytest.skip("review pool not built")
+    pool = {r["text"]: r for r in tasks.load_review_pool()}
+    for variant, field in (("train", "opinion"), ("heldout", "delivery_problem")):
+        t = make_task("reviews_llm", 30_000, 1, variant)
+        texts = [line.split("): ", 1)[1] for line in t.context.splitlines()]
+        assert all(pool[x]["split"] == variant for x in texts)
+        expected = sum(
+            (pool[x]["opinion"] == "negative") if field == "opinion" else pool[x]["delivery_problem"]
+            for x in texts
+        )
+        assert t.gold == str(expected)

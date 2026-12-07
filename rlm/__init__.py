@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from rlm.core import RLM, RLMResult, RLMSettings, subcall_char_limit
+from rlm.core import RLM, RLMResult, RLMSettings, fit_messages, root_char_limit, subcall_char_limit
 
 
 def completion(context: str, query: str, *, root: str = "root", sub: str = "sub", **settings: Any) -> RLMResult:
@@ -21,4 +21,7 @@ def completion(context: str, query: str, *, root: str = "root", sub: str = "sub"
     return RLM(client, root=root, sub=sub, settings=s).completion(context, query)
 
 
-__all__ = ["RLM", "RLMResult", "RLMSettings", "completion", "subcall_char_limit"]
+__all__ = [
+    "RLM", "RLMResult", "RLMSettings", "completion",
+    "fit_messages", "root_char_limit", "subcall_char_limit",
+]

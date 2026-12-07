@@ -51,6 +51,11 @@ STEP_FEEDBACK = """\
 
 Step {step} of {max_steps} used. {reminder}"""
 
+NESTED_QUERY = (
+    "`context` holds a request written by another model, usually an instruction followed "
+    "by the text it refers to. Carry out that request and return exactly what it asks for."
+)
+
 NO_CODE_NUDGE = (
     "Your reply had no ```repl block, so nothing ran. Continue by writing code, "
     "and finish with FINAL(...) or FINAL_VAR(...) inside a repl block."

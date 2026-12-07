@@ -26,3 +26,7 @@ plans/
 
 # Eval outputs
 evals/results/
+
+# Review pool intermediates (the final pool is committed)
+evals/data/review_candidates.jsonl
+evals/data/review_labels.jsonl
