@@ -18,7 +18,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["llm", "rlm", "executors", "evals"]
+packages = ["llm", "rlm", "executors", "evals", "skills"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

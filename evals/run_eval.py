@@ -20,6 +20,8 @@ from llm import BudgetExceeded, LLMClient, LLMError
 from llm.config import PROJECT_ROOT
 from rlm import RLM, RLMSettings
 from evals.tasks import GENERATORS, Task, make_task
+from skills import (GUIDANCE_END, GUIDANCE_START, OllamaEmbedder, SkillBank, cosine,
+                    default_paths, load_trajectories, render_guidance)
 
 RESULTS_DIR = PROJECT_ROOT / "evals" / "results"
 
@@ -52,9 +54,56 @@ def run_direct(client: LLMClient, task: Task, model: str, window_chars: int) -> 
     }
 
 
-def run_rlm(client: LLMClient, task: Task, root: str, sub: str, settings: RLMSettings) -> dict:
-    res = RLM(client, root=root, sub=sub, settings=settings).completion(task.context, task.query)
+class Memory:
+    """What the root model gets to remember from earlier runs (Phase 3 comparison).
+
+    none:   nothing
+    raw:    the k most similar successful trajectories, as text (few-shot)
+    skills: the top skills from a SkillBank
+    """
+
+    def __init__(self, mode: str, bank_path: str | None, raw_runs: list[str], k: int, embedder):
+        self.mode, self.k = mode, k
+        self.bank = SkillBank(embedder, bank_path) if mode == "skills" else None
+        self.embedder = embedder
+        self.raw = []
+        if mode == "raw":
+            traces, results = default_paths(raw_runs)
+            self.raw = [t for t in load_trajectories(traces, results) if t.success and t.variant == "train"]
+            if not self.raw:
+                raise SystemExit("raw memory: no successful train trajectories in --raw-runs")
+            for t, e in zip(self.raw, embedder.embed([t.query for t in self.raw])):
+                t.embedding = e
+
+    def guidance(self, query: str) -> tuple[str | None, list[str]]:
+        if self.mode == "skills":
+            picked = self.bank.retrieve(query, k_general=self.k, k_task=self.k)
+            return render_guidance(picked) or None, [s.id for s in picked]
+        if self.mode == "raw":
+            q = self.embedder.embed([query])[0]
+            picked = sorted(self.raw, key=lambda t: cosine(q, t.embedding), reverse=True)[: self.k]
+            body = "\n\n".join(f"### Earlier run {i + 1}\n{t.render(4000)}" for i, t in enumerate(picked))
+            text = (f"{GUIDANCE_START}\nRecords of earlier runs on similar tasks, for reference.\n\n"
+                    f"{body}\n{GUIDANCE_END}")
+            return text, [t.rlm_id for t in picked]
+        return None, []
+
+    def record(self, ids: list[str], success: bool) -> None:
+        if self.bank is not None and ids:
+            self.bank.record_outcome(ids, success)
+            self.bank.save()
+
+
+def run_rlm(client: LLMClient, task: Task, root: str, sub: str, settings: RLMSettings,
+            memory: Memory | None = None) -> dict:
+    guidance, ids = memory.guidance(task.query) if memory else (None, [])
+    res = RLM(client, root=root, sub=sub, settings=settings).completion(task.context, task.query, guidance)
+    if memory:
+        memory.record(ids, task.score(res.answer) >= 0.99)
     return {
+        "memory_ids": ids,
+        "guidance_chars": len(guidance or ""),
+        "root_input_tokens": res.root_input_tokens,
         "answer": res.answer,
         "cost_usd": res.cost_usd,
         "latency_s": res.latency_s,
@@ -99,6 +148,11 @@ def main() -> int:
     p.add_argument("--max-cost", type=float, default=None, help="cap for the whole run (USD)")
     p.add_argument("--max-depth", type=int, default=None, help="RLM recursion depth (default: config)")
     p.add_argument("--label", default="", help="name of this setting, e.g. A/B/C/D in Phase 2")
+    p.add_argument("--memory", default="none", choices=["none", "raw", "skills"])
+    p.add_argument("--bank", default=None, help="SkillBank JSON for --memory skills")
+    p.add_argument("--raw-runs", nargs="*", default=[], help="run ids whose trajectories feed --memory raw")
+    p.add_argument("--k", type=int, default=2, help="items retrieved per memory lookup")
+    p.add_argument("--executor", default=None, choices=["local", "docker"])
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -106,6 +160,12 @@ def main() -> int:
     if args.max_cost is not None:
         client.config.budget.max_cost_usd_per_experiment = args.max_cost
     overrides = {"max_depth": args.max_depth} if args.max_depth else {}
+    if args.executor:
+        overrides["executor_kind"] = args.executor
+    memory = None
+    if args.memory != "none":
+        base = client.config.backends.get("ollama", {}).get("base_url", "http://127.0.0.1:11434")
+        memory = Memory(args.memory, args.bank, args.raw_runs, args.k, OllamaEmbedder(base_url=base))
     settings = RLMSettings.from_config(client.config, **overrides)
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -123,13 +183,14 @@ def main() -> int:
                         if method == "direct":
                             r = run_direct(client, task, args.root, args.direct_window_chars)
                         else:
-                            r = run_rlm(client, task, args.root, args.sub, settings)
+                            r = run_rlm(client, task, args.root, args.sub, settings, memory)
                     except BudgetExceeded as e:
                         print(f"budget reached, stopping: {e}")
                         stop = True
                         break
                     row = {
                         "label": args.label, "root": args.root, "sub": args.sub,
+                        "memory": args.memory if method == "rlm" else None,
                         "max_depth": settings.max_depth,
                         "task_id": task.id, "task": task.task, "variant": task.variant,
                         "target_chars": length, "context_chars": len(task.context), "seed": seed,

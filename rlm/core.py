@@ -68,6 +68,8 @@ class RLMResult:
     latency_s: float
     rlm_id: str
     error: str | None = None
+    root_input_tokens: int = 0
+    root_output_tokens: int = 0
 
 
 def root_char_limit(spec: ModelSpec) -> int | None:
@@ -146,6 +148,8 @@ class _RunState:
     stop_reason: str | None = None
     error: str | None = None
     current_root_call: str | None = None
+    root_input_tokens: int = 0
+    root_output_tokens: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add_cost(self, usd: float) -> None:
@@ -201,7 +205,9 @@ class RLM:
 
     # ---- public ----
 
-    def completion(self, context: str, query: str) -> RLMResult:
+    def completion(self, context: str, query: str, guidance: str | None = None) -> RLMResult:
+        """Answer `query` about `context`. `guidance` (e.g. retrieved skills) is appended
+        to the root system prompt."""
         s = self.settings
         run = _RunState(
             rlm_id=f"rlm_{uuid.uuid4().hex[:12]}",
@@ -222,6 +228,7 @@ class RLM:
             sub=sub_spec.model,
             subcall_char_limit=char_limit,
             nested_subcalls=self.nested_subcalls,
+            guidance=guidance,
             settings=asdict(s),
         )
 
@@ -234,7 +241,7 @@ class RLM:
                     output_chars=s.output_chars,
                     max_subcalls=s.max_subcalls,
                     max_steps=s.max_steps,
-                ),
+                ) + (f"\n\n{guidance}" if guidance else ""),
             },
             {
                 "role": "user",
@@ -300,6 +307,8 @@ class RLM:
             latency_s=time.perf_counter() - started,
             rlm_id=run.rlm_id,
             error=error,
+            root_input_tokens=run.root_input_tokens,
+            root_output_tokens=run.root_output_tokens,
         )
         self._log("rlm_end", run, **{k: v for k, v in asdict(result).items() if k != "rlm_id"})
         return result
@@ -327,6 +336,8 @@ class RLM:
                 return None
             run.add_cost(out.cost_usd)
             run.current_root_call = out.call_id
+            run.root_input_tokens += out.input_tokens
+            run.root_output_tokens += out.output_tokens
             return out.text
         return None
 

@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+
+from llm import LLMClient, TraceLogger
+from llm.config import BudgetConfig, Config
+from llm.types import Completion, ModelSpec
+from skills import (Skill, SkillBank, distill, load_trajectories, render_guidance, strip_guidance)
+
+
+class BagOfWordsEmbedder:
+    """Deterministic stand-in for bge-m3: word-count vectors over a fixed vocabulary."""
+
+    VOCAB = "chunk batch count review delivery needle regex sum category verify sample".split()
+
+    def embed(self, texts):
+        return [[t.lower().count(w) + 0.01 for w in self.VOCAB] for t in texts]
+
+
+def skill(title, when, kind="task", **kw):
+    return Skill(id="", type=kind, task_tags=["reviews"], title=title, when_to_use=when,
+                 procedure="p", pitfalls=kw.get("pitfalls", ""), source_runs=kw.get("runs", ["r1"]))
+
+
+def test_add_merges_near_duplicates_and_keeps_distinct(tmp_path):
+    bank = SkillBank(BagOfWordsEmbedder(), tmp_path / "b.json")
+    a, merged = bank.add(skill("Chunk reviews and batch count", "count review chunk batch"))
+    assert not merged and a.id.startswith("chunk-reviews")
+    b, merged = bank.add(skill("Chunk reviews, batch count", "count review chunk batch",
+                               pitfalls="do not count in sub-calls", runs=["r2"]))
+    assert merged and b is a and a.source_runs == ["r1", "r2"] and "do not count" in a.pitfalls
+    _, merged = bank.add(skill("Find the needle by regex", "needle regex"))
+    assert not merged and len(bank.skills) == 2
+
+    bank.save()
+    again = SkillBank(BagOfWordsEmbedder(), tmp_path / "b.json")
+    assert [s.id for s in again.skills] == [s.id for s in bank.skills]
+
+
+def test_retrieve_ranks_by_similarity_and_success(tmp_path):
+    bank = SkillBank(BagOfWordsEmbedder())
+    good, _ = bank.add(skill("Review counting", "count review chunk batch verify sample"))
+    other, _ = bank.add(skill("Needle", "needle regex"))
+    gen, _ = bank.add(skill("Always verify", "verify sample", kind="general"))
+    picked = bank.retrieve("count the delivery review", k_general=1, k_task=1)
+    assert picked == [gen, good]
+
+    bank.record_outcome([good.id], False)
+    bank.record_outcome([good.id], False)
+    bank.record_outcome([good.id], False)
+    bank.record_outcome([good.id], False)
+    assert good.success_rate == 1 / 6
+    dropped = bank.prune(min_used=4, min_rate=0.3)
+    assert dropped == [good] and good not in bank.skills and other in bank.skills
+
+
+def test_guidance_round_trip():
+    g = render_guidance([skill("T", "w")])
+    system = "You are the root.\n\n" + g
+    assert "### T" in g
+    assert strip_guidance(system) == "You are the root."
+    assert render_guidance([]) == ""
+
+
+def _write(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_load_trajectories_joins_results(tmp_path):
+    trace = tmp_path / "t.jsonl"
+    _write(trace, [
+        {"type": "rlm_start", "rlm_id": "a", "depth": 0, "query": "Q", "context_chars": 10,
+         "root": "sonnet", "sub": "haiku", "guidance": None},
+        {"type": "llm_call", "call_id": "c1", "depth": 0, "messages": [], "response": "x",
+         "metadata": {"rlm_id": "a", "kind": "root"}},
+        {"type": "rlm_step", "rlm_id": "a", "step": 1,
+         "blocks": [{"code": "print(1)", "stdout": "1\n", "error": None}], "final": None},
+        {"type": "rlm_end", "rlm_id": "a", "answer": "1", "stopped_reason": "final", "subcalls": 0},
+        {"type": "rlm_start", "rlm_id": "nested", "depth": 1, "query": "q2", "context_chars": 1,
+         "root": "s", "sub": "s"},
+        {"type": "rlm_end", "rlm_id": "nested", "answer": "z", "stopped_reason": "final", "subcalls": 0},
+    ])
+    res = tmp_path / "r.jsonl"
+    _write(res, [{"rlm_id": "a", "task": "needle", "variant": "train", "score": 1.0, "gold": "1"}])
+    [t] = load_trajectories([trace], [res])
+    assert t.success and t.task == "needle" and len(t.root_calls) == 1
+    text = t.render()
+    assert "print(1)" in text and "Correct answer: 1" in text
+
+
+def test_distill_parses_structured_output(tmp_path):
+    class FakeBackend:
+        name = "fake"
+
+        def complete(self, messages, spec, json_schema=None):
+            assert json_schema["properties"]["skills"]["maxItems"] == 4
+            out = {"skills": [{"type": "task", "title": " Batch it ", "when_to_use": "w",
+                               "procedure": "p", "pitfalls": ""},
+                              {"type": "general", "title": "Check", "when_to_use": "w2",
+                               "procedure": "p2", "pitfalls": "x"}]}
+            return Completion("", "fake", "m", 1, 1, 0.0, 0.0, structured=out)
+
+    cfg = Config(models={"root": ModelSpec("root", "fake", "m")}, budget=BudgetConfig(), trace_dir=tmp_path)
+    client = LLMClient(cfg, TraceLogger(tmp_path, run_id="t"), {"fake": FakeBackend()})
+    from skills.trajectories import Trajectory
+    t = Trajectory("a", "Q", 10, "r", "s", [], {"answer": "1"}, score=1.0)
+    skills = distill(client, "reviews_llm", [t], [])
+    assert [s.title for s in skills] == ["Batch it", "Check"]
+    assert skills[0].task_tags == ["reviews_llm"] and skills[1].task_tags == []
+    assert skills[0].source_runs == ["a"]
