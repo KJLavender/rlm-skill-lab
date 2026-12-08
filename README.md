@@ -188,6 +188,15 @@ Result on `reviews_llm` heldout (Haiku as root and sub-model, 100K and 200K char
 
 The last row was one declared final attempt: since no train run on this task was exactly right, "success" was redefined as the best third of runs by how close they got, and a fresh bank was built from train runs only, with no evolution. It did not beat raw runs either. I stopped there, because trying more variants against the same heldout questions would amount to tuning on them.
 
+Since 12 runs per row is too few to separate 0.61 from 0.60 (the standard deviation is about 0.25), one confirmatory test was run on 24 fresh heldout questions (seeds never used before), comparing raw runs with the first skill bank, which was built before any heldout result was seen:
+
+| Memory (24 new questions) | Mean score | Count accuracy | Root input tokens | Cost per query |
+| --- | --- | --- | --- | --- |
+| raw past runs | 0.46 ± 0.05 | 0.984 | 49.5K | $0.083 |
+| skill bank | 0.37 ± 0.06 | 0.969 | 48.4K | $0.074 |
+
+Paired by question, the skill bank scored 0.09 ± 0.07 lower. So the Phase 3 goal is not met: structured skills were not more accurate than raw past runs here, and the smaller prompt did not even save root tokens overall, since most tokens come from the run itself.
+
 Both kinds of memory help, by about 0.15. The skill bank uses about a third of the prompt text of raw runs, but it is not more accurate, so the Phase 3 goal (more accurate than raw runs, with fewer tokens) was only half met. One more round of evolution made it worse: the skills learned from undercounting told the model to double-check negatives, it then overcounted on every train run, and the next distillation drifted further. Learning only from failures, with no successful run to anchor it, was unstable.
 
 Two bugs were found on the way. Ranking by similarity × success rate locked in whichever skills were picked first (every question got the same four), so ranking is now similarity plus a small bonus. And the first evaluation updated skill stats with heldout outcomes, which leaks; that now needs `--update-bank`.
