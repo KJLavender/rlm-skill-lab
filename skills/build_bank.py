@@ -27,6 +27,8 @@ def main() -> int:
     p.add_argument("--per-group", type=int, default=3)
     p.add_argument("--model", default="root", help="distiller model")
     p.add_argument("--prune", action="store_true", help="drop skills that keep failing")
+    p.add_argument("--relative", action="store_true",
+                   help="success = best third of each task family by closeness, not exact answers")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -41,10 +43,21 @@ def main() -> int:
 
     print(f"{len(trajs)} train trajectories in {len(groups)} task families; bank has {len(bank.skills)} skills")
     for task, ts in sorted(groups.items()):
-        # Prefer runs that used sub-calls and few steps; failures sorted by how wrong they were.
-        good = sorted([t for t in ts if t.success], key=lambda t: (len(t.steps), -t.end.get("subcalls", 0)))
-        bad = sorted([t for t in ts if not t.success], key=lambda t: t.score or 0)
-        good, bad = good[: args.per_group], bad[: args.per_group]
+        if args.relative:
+            # Relative success: best third vs worst third of this family by how close
+            # each run got. Needed when no run is exactly right (reviews_llm), which
+            # otherwise leaves the distiller with failures only.
+            ranked = sorted(ts, key=lambda t: t.quality, reverse=True)
+            third = max(1, len(ranked) // 3)
+            good, bad = ranked[:third], ranked[-third:] if len(ranked) > third else []
+            good, bad = good[: args.per_group], bad[-args.per_group:] if bad else []
+            print(f"  [{task}] relative: good quality {[round(t.quality, 3) for t in good]}, "
+                  f"bad {[round(t.quality, 3) for t in bad]}")
+        else:
+            # Prefer runs that used sub-calls and few steps; failures sorted by how wrong they were.
+            good = sorted([t for t in ts if t.success], key=lambda t: (len(t.steps), -t.end.get("subcalls", 0)))
+            bad = sorted([t for t in ts if not t.success], key=lambda t: t.score or 0)
+            good, bad = good[: args.per_group], bad[: args.per_group]
         new = distill(client, task, good, bad, model=args.model)
         for s in new:
             kept, merged = bank.add(s)

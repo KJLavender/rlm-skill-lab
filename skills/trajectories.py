@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,19 @@ class Trajectory:
     @property
     def success(self) -> bool:
         return (self.score or 0.0) >= 0.99
+
+    @property
+    def quality(self) -> float:
+        """How close the run got: count accuracy 1 - |answer - gold| / gold for numeric
+        answers, else the task score. Lets near-misses be told apart from far misses."""
+        try:
+            gold = float(str(self.gold).replace(",", ""))
+        except (TypeError, ValueError):
+            return self.score or 0.0
+        m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(self.end.get("answer") or ""))
+        if not m or gold == 0:
+            return self.score or 0.0
+        return max(0.0, 1 - abs(float(m.group(0).replace(",", "")) - gold) / abs(gold))
 
     def render(self, max_chars: int = 6000, output_chars: int = 600) -> str:
         """Compact text form for distillation or few-shot memory."""
