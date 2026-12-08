@@ -89,3 +89,28 @@ def test_prints_cannot_corrupt_protocol(ex):
         echo,
     )
     assert r.error is None and r.stdout == "fine\n"
+
+
+def test_timeout_also_kills_processes_started_by_model_code(tmp_path):
+    import subprocess as sp
+    import sys
+
+    pid_file = (tmp_path / "child.pid").as_posix()
+    e = LocalExecutor(timeout_s=3)
+    e.start("c")
+    try:
+        r = e.run(
+            "import subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"open({pid_file!r}, 'w').write(str(p.pid))\n"
+            "p.wait()",
+            echo,
+        )
+        assert r.timed_out
+    finally:
+        e.close()
+    pid = int(open(pid_file).read())
+    if sys.platform == "win32":
+        listing = sp.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True).stdout
+        assert f'"{pid}"' not in listing, f"child {pid} still running"

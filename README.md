@@ -203,7 +203,18 @@ What changed in its behavior, from the traces:
 - After training its first step prints the first lines of `context`, as the teacher did. On aggregation it then searched for `item: electronics`, but categories are not written in the records, so it found nothing and answered 0 without checking.
 - No student ever called the sub-model. The teacher solved these tasks with code and rarely used sub-calls, so the training data had almost none to learn from.
 
-Not done: the optional small GRPO run described in the plan (see the plan file for the reason).
+### Optional: a small GRPO run
+
+`training/grpo.py` tries reinforcement learning (GRPO, via TRL) on the simplest version of the task. Qwen3-0.6B gets a question and the size of `context`, but not its text, and must write one code block that prints the answer. Each answer is run in the same REPL sandbox. Reward: 1 if correct, minus a cost for length, and −0.2 without a code block. 8 answers per question, LoRA, about 2.4 GB of GPU memory, 2 to 3 minutes per run. Accuracy is measured on 30 held-out questions with different wording.
+
+| Run | Held-out accuracy before | After |
+| --- | --- | --- |
+| 1: correct = the printed text contains the answer | 0% | 100% |
+| 2: correct = the printed text is (about) just the answer; printing also costs | 0% | 0% |
+
+Run 1 is reward hacking. Within 10 steps every answer became `print(context)`: print the whole text and the answer is in it. In a real RLM that output goes back to the root model, so it is the most expensive thing to do. Run 2 closes that gap, and then the model never got a single question right while training, so all 8 answers to a question always had the same reward, GRPO had nothing to prefer, and the model settled on one 12-token answer. To go further it would need partial credit or to start from the fine-tuned model instead of the base one.
+
+During run 1 one REPL process hung: code written by the model had started its own Python process, and stopping the REPL left that child running. The executor now kills the whole process tree on Windows (`taskkill /T`), with a test.
 
 ## Sandbox (Phase 5)
 

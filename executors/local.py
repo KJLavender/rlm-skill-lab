@@ -52,6 +52,11 @@ class LocalExecutor:
 
     def close(self) -> None:
         if self._proc and self._proc.poll() is None:
+            if sys.platform == "win32":
+                # Model code may start its own processes; kill the whole tree, or a
+                # leftover child can keep the run waiting (seen once during GRPO).
+                subprocess.run(["taskkill", "/PID", str(self._proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=30)
             self._proc.kill()
             self._proc.wait(timeout=10)
         self._proc = None

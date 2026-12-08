@@ -56,12 +56,23 @@ def run_code(code: str, context: str, timeout_s: float = 5) -> str:
         ex.close()
 
 
+COST_PER_OUTPUT_CHAR = 0.0001  # printing 3,000 chars costs 0.3
+ANSWER_SLACK = 40              # printed text may be at most this much longer than the answer
+
+
 def score_completion(text: str, context: str, gold: str) -> tuple[float, bool]:
+    """Correct only if the code prints (roughly) just the answer.
+
+    The first version counted any output that contained the answer, and GRPO found
+    `print(context)` within 10 steps: 100% "correct", 9 tokens long. In a real RLM
+    that output would be fed back to the root model, so printed text now costs too.
+    """
     blocks = extract_code_blocks(text)
     if not blocks:
         return -0.2, False
-    correct = gold in run_code(blocks[0], context)
-    cost = min(MAX_COST, COST_PER_CHAR * len(text))
+    stdout = run_code(blocks[0], context).strip()
+    correct = gold in stdout and len(stdout) <= len(gold) + ANSWER_SLACK
+    cost = min(MAX_COST, COST_PER_CHAR * len(text) + COST_PER_OUTPUT_CHAR * len(stdout))
     return (1.0 if correct else 0.0) - cost, correct
 
 
