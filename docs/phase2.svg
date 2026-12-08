@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 284" width="720" height="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<style>
+  .bg { fill: #ffffff; } .grid { stroke: #e6e6e6; stroke-width: 1; } .axis { stroke: #999999; stroke-width: 1; }
+  .tick { fill: #666666; font-size: 11px; } .label { fill: #666666; font-size: 12px; }
+  .title { fill: #191919; font-size: 14px; font-weight: 600; } .name { fill: #191919; font-size: 12px; font-weight: 600; }
+  .dot { fill: #257de0; stroke: #ffffff; stroke-width: 2; }
+  @media (prefers-color-scheme: dark) {
+    .bg { fill: #191919; } .grid { stroke: #333333; } .axis { stroke: #777777; }
+    .tick, .label { fill: #9c9c9c; } .title, .name { fill: #efefef; } .dot { fill: #338ced; stroke: #191919; }
+  }
+</style>
+<rect class="bg" width="100%" height="100%"/>
+<text class="title" x="56" y="20">Phase 2 on reviews_llm (100K chars): count accuracy vs cost and latency</text>
+<g transform="translate(0,12)">
+<line class="grid" x1="56" x2="340" y1="214.0" y2="214.0"/>
+<text class="tick" x="48" y="218.0" text-anchor="end">0.0</text>
+<line class="grid" x1="56" x2="340" y1="178.0" y2="178.0"/>
+<text class="tick" x="48" y="182.0" text-anchor="end">0.2</text>
+<line class="grid" x1="56" x2="340" y1="142.0" y2="142.0"/>
+<text class="tick" x="48" y="146.0" text-anchor="end">0.4</text>
+<line class="grid" x1="56" x2="340" y1="106.0" y2="106.0"/>
+<text class="tick" x="48" y="110.0" text-anchor="end">0.6</text>
+<line class="grid" x1="56" x2="340" y1="70.0" y2="70.0"/>
+<text class="tick" x="48" y="74.0" text-anchor="end">0.8</text>
+<line class="grid" x1="56" x2="340" y1="34.0" y2="34.0"/>
+<text class="tick" x="48" y="38.0" text-anchor="end">1.0</text>
+<text class="tick" x="56.0" y="232" text-anchor="middle">$0.00</text>
+<text class="tick" x="127.0" y="232" text-anchor="middle">$0.15</text>
+<text class="tick" x="198.0" y="232" text-anchor="middle">$0.30</text>
+<text class="tick" x="269.0" y="232" text-anchor="middle">$0.45</text>
+<text class="tick" x="340.0" y="232" text-anchor="middle">$0.60</text>
+<line class="axis" x1="56" x2="340" y1="214" y2="214"/>
+<text class="label" x="198.0" y="252" text-anchor="middle">estimated cost per query (USD)</text>
+<text class="label" x="14" y="124.0" text-anchor="middle" transform="rotate(-90 14 124.0)">count accuracy</text>
+<circle class="dot" cx="191.4" cy="50.3" r="5"><title>A: count accuracy 0.91, estimated cost per query (USD) $0.29</title></circle>
+<text class="name" x="200.4" y="43.3">A</text>
+<circle class="dot" cx="142.1" cy="70.8" r="5"><title>B: count accuracy 0.80, estimated cost per query (USD) $0.18</title></circle>
+<text class="name" x="151.1" y="63.8">B</text>
+<circle class="dot" cx="56.0" cy="199.8" r="5"><title>C: count accuracy 0.08, estimated cost per query (USD) $0.00</title></circle>
+<text class="name" x="65.0" y="192.8">C</text>
+<circle class="dot" cx="319.4" cy="214.0" r="5"><title>D: count accuracy 0.00, estimated cost per query (USD) $0.56</title></circle>
+<text class="name" x="328.4" y="207.0">D</text><line class="grid" x1="416" x2="700" y1="214.0" y2="214.0"/>
+<text class="tick" x="408" y="218.0" text-anchor="end">0.0</text>
+<line class="grid" x1="416" x2="700" y1="178.0" y2="178.0"/>
+<text class="tick" x="408" y="182.0" text-anchor="end">0.2</text>
+<line class="grid" x1="416" x2="700" y1="142.0" y2="142.0"/>
+<text class="tick" x="408" y="146.0" text-anchor="end">0.4</text>
+<line class="grid" x1="416" x2="700" y1="106.0" y2="106.0"/>
+<text class="tick" x="408" y="110.0" text-anchor="end">0.6</text>
+<line class="grid" x1="416" x2="700" y1="70.0" y2="70.0"/>
+<text class="tick" x="408" y="74.0" text-anchor="end">0.8</text>
+<line class="grid" x1="416" x2="700" y1="34.0" y2="34.0"/>
+<text class="tick" x="408" y="38.0" text-anchor="end">1.0</text>
+<text class="tick" x="416.0" y="232" text-anchor="middle">0</text>
+<text class="tick" x="487.0" y="232" text-anchor="middle">500</text>
+<text class="tick" x="558.0" y="232" text-anchor="middle">1000</text>
+<text class="tick" x="629.0" y="232" text-anchor="middle">1500</text>
+<text class="tick" x="700.0" y="232" text-anchor="middle">2000</text>
+<line class="axis" x1="416" x2="700" y1="214" y2="214"/>
+<text class="label" x="558.0" y="252" text-anchor="middle">latency per query (s)</text>
+<text class="label" x="374" y="124.0" text-anchor="middle" transform="rotate(-90 374 124.0)">count accuracy</text>
+<circle class="dot" cx="433.5" cy="50.3" r="5"><title>A: count accuracy 0.91, latency per query (s) 123</title></circle>
+<text class="name" x="442.5" y="43.3">A</text>
+<circle class="dot" cx="465.9" cy="70.8" r="5"><title>B: count accuracy 0.80, latency per query (s) 351</title></circle>
+<text class="name" x="474.9" y="63.8">B</text>
+<circle class="dot" cx="500.6" cy="199.8" r="5"><title>C: count accuracy 0.08, latency per query (s) 596</title></circle>
+<text class="name" x="509.6" y="192.8">C</text>
+<circle class="dot" cx="685.4" cy="214.0" r="5"><title>D: count accuracy 0.00, latency per query (s) 1897</title></circle>
+<text class="name" x="694.4" y="207.0">D</text>
+</g>
+</svg>

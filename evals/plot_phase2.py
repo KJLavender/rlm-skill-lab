@@ -15,7 +15,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from llm.config import PROJECT_ROOT
+from evals.tasks import _first_number
+from llm.config import PROJECT_ROOT, load_config
 
 W, H = 360, 260          # one panel
 M = dict(l=56, r=20, t=34, b=46)
@@ -30,18 +31,41 @@ def load(run_ids: list[str]) -> dict[str, dict]:
     for r in rows:
         if r["method"] == "rlm":
             groups[r.get("label") or "?"].append(r)
+    models = load_config().models
     out = {}
     for label, rs in sorted(groups.items()):
         out[label] = {
             "n": len(rs),
-            "acc": sum(r["score"] for r in rs) / len(rs),
+            "score": sum(r["score"] for r in rs) / len(rs),
+            "acc": sum(count_accuracy(r) for r in rs) / len(rs),
             "cost": sum(r["cost_usd"] for r in rs) / len(rs),
             "latency": sum(r["latency_s"] for r in rs) / len(rs),
             "subcalls": sum(r.get("subcalls") or 0 for r in rs) / len(rs),
-            "root": rs[0].get("root"), "sub": rs[0].get("sub"), "depth": rs[0].get("max_depth"),
+            "root": _model_name(rs[0].get("root"), models),
+            "sub": _model_name(rs[0].get("sub"), models),
+            "depth": rs[0].get("max_depth"),
             "errors": sum(r["status"] not in ("final",) for r in rs),
         }
     return out
+
+
+def count_accuracy(r: dict) -> float:
+    """1 - |answer - gold| / gold, floored at 0; no numeric answer counts as 0.
+
+    The task score (0.75 ** |error|) is ~0 for any miss above ~10, which hides the
+    difference between missing 10% and missing 90% of the reviews.
+    """
+    n = _first_number(r.get("answer"))
+    gold = float(r["gold"])
+    if n is None or gold == 0:
+        return 0.0
+    return max(0.0, 1 - abs(n - gold) / gold)
+
+
+def _model_name(alias: str | None, models) -> str:
+    if alias in models:
+        return models[alias].model
+    return (alias or "?").split(":", 1)[1] if alias and ":" in alias else (alias or "?")
 
 
 def _nice_max(v: float) -> float:
@@ -73,11 +97,11 @@ def panel(x0: float, points: list[tuple[str, float, float]], xlabel: str, fmt) -
     parts.append(f'<line class="axis" x1="{x0 + M["l"]}" x2="{x0 + M["l"] + pw}" y1="{sy(0)}" y2="{sy(0)}"/>')
     parts.append(f'<text class="label" x="{x0 + M["l"] + pw / 2}" y="{H - 8}" text-anchor="middle">{xlabel}</text>')
     parts.append(f'<text class="label" x="{x0 + 14}" y="{M["t"] + ph / 2}" text-anchor="middle" '
-                 f'transform="rotate(-90 {x0 + 14} {M["t"] + ph / 2})">accuracy</text>')
+                 f'transform="rotate(-90 {x0 + 14} {M["t"] + ph / 2})">count accuracy</text>')
     for name, xv, yv in points:
         cx, cy = sx(xv), sy(yv)
         parts.append(f'<circle class="dot" cx="{cx:.1f}" cy="{cy:.1f}" r="5"><title>{name}: '
-                     f'accuracy {yv:.2f}, {xlabel} {fmt(xv)}</title></circle>')
+                     f'count accuracy {yv:.2f}, {xlabel} {fmt(xv)}</title></circle>')
         parts.append(f'<text class="name" x="{cx + 9:.1f}" y="{cy - 7:.1f}">{name}</text>')
     return "\n".join(parts)
 
@@ -111,17 +135,17 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--runs", nargs="+", required=True)
     p.add_argument("--out", default=str(PROJECT_ROOT / "docs" / "phase2.svg"))
-    p.add_argument("--title", default="Phase 2: accuracy vs cost and latency (RLM, one point per setting)")
+    p.add_argument("--title", default="Phase 2 on reviews_llm (100K chars): count accuracy vs cost and latency")
     args = p.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     stats = load(args.runs)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_svg(stats, args.title), encoding="utf-8")
-    print("| Setting | Root | Sub | Depth | n | Accuracy | Cost/query | Latency/query | Sub-calls | Not finished |")
-    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    print("| Setting | Root | Sub | Depth | n | Score | Count accuracy | Cost/query | Latency/query | Sub-calls | Not finished |")
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for k, v in stats.items():
-        print(f"| {k} | {v['root']} | {v['sub']} | {v['depth']} | {v['n']} | {v['acc']:.2f} | "
+        print(f"| {k} | {v['root']} | {v['sub']} | {v['depth']} | {v['n']} | {v['score']:.2f} | {v['acc']:.2f} | "
               f"${v['cost']:.3f} | {v['latency']:.0f}s | {v['subcalls']:.1f} | {v['errors']} |")
     print(f"\nchart -> {out}")
     return 0
