@@ -24,7 +24,9 @@
 
 - Python 3.11 以上和 [uv](https://docs.astral.sh/uv/)
 - 已登入的 [Claude Code](https://claude.com/claude-code) CLI。「root」模型是呼叫 `claude -p`，走你的 Claude 訂閱，不需要 API key。
-- 本機有在跑的 [Ollama](https://ollama.com/)，並且已下載「sub」模型（預設 `qwen3.5:9b`）
+- 本機有在跑的 [Ollama](https://ollama.com/)，並且已下載「sub」模型（預設 `qwen3.5:9b`）和做 embedding 用的 `bge-m3`
+- 選用：Docker 和 `python:3.12-slim` image，給 Docker sandbox 用
+- 選用，訓練用（Phase 4）：NVIDIA 顯卡，並執行 `uv sync --group train`（會裝 CUDA 12.8 版的 PyTorch、transformers、peft、trl、bitsandbytes）。在 8 GB 的 RTX 3060 Ti 上測過。
 
 ## 安裝
 
@@ -87,6 +89,7 @@ uv run python -m evals.run_eval --tasks needle aggregation \
 - `needle`：一段很長的填充文字裡藏了一組代碼。
 - `aggregation`：幾千筆購買紀錄，問某個類別有幾筆。紀錄裡沒寫類別，要從商品名稱判斷。
 - `reviews`：幾千則短的商品評論，問負評有幾則。用詞有陷阱，例如 "isn't bad at all" 其實是好評。計分有部分分數，是 0.75 的「誤差」次方。
+- `reviews_llm`、`pairs`、`codeqa`：之後加的，說明在下面。
 
 每種任務都有 `train` 和 `heldout` 兩個變體，用詞不同。直接呼叫的對照組會把 context 截到 `--direct-window-chars`（預設 100,000 字元）再送給根模型，模擬 window 不夠大的模型。結果存在 `evals/results/`。
 
@@ -113,6 +116,22 @@ uv run python tools/trace_viewer/view.py traces/<run_id>.jsonl --full
 context 是直接呼叫 window 的 4 倍時，RLM 全部答對，成本大約是 1/8。但要注意：根模型這幾題全部用 regex 和一般 Python 就解完了，一次子呼叫都沒用。這兩種任務測不到子呼叫。
 
 後來加了 `reviews` 想逼它用子呼叫，結果還是沒有：在 400K 字元（2,762 則評論）上，根模型把評論拆成子句、把商品名稱和數字換成佔位符號，發現只有 92 種句型，自己判斷完再用 regex 計數。2 題全對，每題約 $0.10；直接呼叫是 0/2。用模板產生的資料都可以被這樣反推，所以真的需要子呼叫的任務，文字不能只來自一小組模板。
+
+### 五種任務上的直接呼叫、RAG 和 RLM
+
+照計畫再加兩種任務：`pairs` 算「同一位顧客（或同一天）、兩筆都是某類別」的訂單有幾對，答案會隨資料量平方成長；`codeqa` 把真實的 PyYAML 原始碼串成一段文字，問某個函式定義在哪個檔案（train），或有幾個檔案呼叫它（heldout）。簡單 RAG 對照組（`--methods rag`）把文字切成 2,000 字元的塊，用 bge-m3 embedding 挑出跟問題最接近的 8 塊，只把這幾塊給模型。
+
+200K 字元（約 5 萬 tokens），根模型 Sonnet、子模型 Haiku，每格 2 個 seed；直接呼叫只看前 100K 字元：
+
+| 任務 | 直接呼叫 | 簡單 RAG | RLM | RLM 每題成本 |
+| --- | --- | --- | --- | --- |
+| needle | 0/2 | 2/2 | 2/2 | $0.016 |
+| aggregation | 0/2 | 0/2 | 2/2 | $0.025 |
+| pairs | 0/2 | 0/2 | 2/2 | $0.025 |
+| codeqa（真實程式碼） | 2/2 | 1/2 | 2/2 | $0.016 |
+| reviews_llm | 0/2 | 0/2 | 0/2（約 440 則裡少算 33 和 47 則） | $0.19 |
+
+直接呼叫每題 $0.13 到 $0.24，RAG 大約 $0.03 到 $0.04。RAG 找得到單一事實，但回答不了要看過每一筆紀錄的問題。RLM 在能用程式解決的題目上全對；需要子模型逐筆判斷時，還是會少算。
 
 ### 真的需要子呼叫的任務：`reviews_llm`
 
@@ -256,12 +275,15 @@ sandbox 裡的 `llm_query` 不會自己呼叫模型，而是把 prompt 傳回主
 
 ```
 configs/             YAML 設定檔
-llm/                 client、後端（claude_cli、ollama）、trace 紀錄、設定讀取
+llm/                 client、後端（claude_cli、ollama、hf）、trace 紀錄、設定讀取
 rlm/                 RLM 迴圈、根模型 prompt、程式碼區塊解析
-executors/           REPL 行程（local.py）和它執行的 worker（_worker.py）
-evals/               任務產生器和評測腳本
+executors/           REPL sandbox：local.py、docker.py、k8s.py（只有介面）、_worker.py
+evals/               任務產生器、評論池建立、評測腳本、彙整和圖表
+skills/              技能庫：軌跡、蒸餾、embedding、技能庫本身（data/ 存技能庫）
+training/            SFT 資料、QLoRA 訓練、GRPO 腳本（runs/ 不進 git）
 tools/trace_viewer/  把 trace 印成樹狀圖
-scripts/             跨後端的煙霧測試
+scripts/             後端煙霧測試、sandbox 測速、GPU 階段腳本
+docs/                Phase 2 的圖
 tests/               單元測試
 traces/              JSONL 紀錄（不進 git）
 ```
