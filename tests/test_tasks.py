@@ -84,3 +84,33 @@ def test_reviews_llm_gold_matches_pool_labels():
             for x in texts
         )
         assert t.gold == str(expected)
+
+
+def test_pairs_gold_is_sum_of_group_pairs():
+    t = make_task("pairs", 40_000, 3, "train")
+    target = re.search(r"'(\w+)' category", t.query).group(1)
+    items = _CATALOG[target]
+    per_user = {}
+    for line in t.context.splitlines():
+        if any(f"bought {it} for" in line for it in items):
+            user = re.search(r"(user_\d+)", line).group(1)
+            per_user[user] = per_user.get(user, 0) + 1
+    assert t.gold == str(sum(n * (n - 1) // 2 for n in per_user.values()))
+
+
+def test_codeqa_answers_match_the_source_text():
+    t = make_task("codeqa", 60_000, 2, "train")
+    name = re.search(r"`(\w+)`", t.query).group(1)
+    block = t.context.split(f"### FILE: {t.gold}\n", 1)[1].split("### FILE:", 1)[0]
+    assert f"def {name}(" in block
+    h = make_task("codeqa", 60_000, 2, "heldout")
+    assert h.gold.isdigit() and int(h.gold) >= 1
+
+
+def test_chunking_covers_text():
+    from evals.run_eval import chunk_text
+
+    text = "abcdefghij" * 500
+    chunks = chunk_text(text, size=1000, overlap=100)
+    assert chunks[0] == (0, text[:1000])
+    assert chunks[-1][0] + len(chunks[-1][1]) == len(text)

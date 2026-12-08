@@ -3,6 +3,10 @@
 - needle:      find one value hidden in long filler text (like S-NIAH).
 - aggregation: count/sum purchase records by category, where the category is not
                written down and has to be inferred from the item (like OOLONG).
+- pairs:       count pairs of records that meet a condition; grows with the square
+               of the length (like OOLONG-Pairs).
+- reviews / reviews_llm: count reviews by meaning (template vs LLM-written text).
+- codeqa:      questions about real source code (PyYAML) joined into one long text.
 
 Each task has a "train" and a "heldout" variant that differ in wording and question
 type. Later phases (SkillBank) may only learn from "train".
@@ -340,6 +344,110 @@ def make_reviews_llm(target_chars: int, seed: int, variant: str = "train") -> Ta
 
 
 GENERATORS["reviews_llm"] = make_reviews_llm
+
+
+# ---------------------------------------------------------------- pairs (OOLONG-Pairs-like)
+
+def make_pairs(target_chars: int, seed: int, variant: str = "train") -> Task:
+    """Pairs of orders where both items are in one category (inferred, not written)
+    and both share a customer (train) or a date (heldout). The answer is a sum of
+    n*(n-1)/2 over groups, so missing a few records changes it a lot."""
+    rng = random.Random(f"pairs-{variant}-{target_chars}-{seed}")
+    target = rng.choice(_CATEGORIES)
+    n_users = max(20, target_chars // 900)   # small pools so that pairs exist
+    n_days = max(15, target_chars // 1500)
+    lines, size, i = [], 0, 0
+    groups: dict[str, int] = {}
+    while size < target_chars:
+        cat = rng.choice(_CATEGORIES)
+        item = rng.choice(_CATALOG[cat])
+        user = f"user_{rng.randint(1, n_users):04d}"
+        day = f"2026-{1 + rng.randrange(n_days) // 28:02d}-{1 + rng.randrange(n_days) % 28:02d}"
+        amount = rng.uniform(3, 400)
+        lines.append(f"[{day}] Order #{100000 + i}: {user} bought {item} for ${amount:.2f}.")
+        size += len(lines[-1]) + 1
+        if cat == target:
+            key = user if variant == "train" else day
+            groups[key] = groups.get(key, 0) + 1
+        i += 1
+    gold = sum(n * (n - 1) // 2 for n in groups.values())
+    if variant == "train":
+        query = (f"How many pairs of orders were placed by the same customer where both items "
+                 f"are in the '{target}' category? Categories: {', '.join(_CATEGORIES)}. "
+                 "Count each unordered pair once. Answer with a single integer.")
+    else:
+        query = (f"How many pairs of orders share the same date and are both for items in the "
+                 f"'{target}' category? Categories: {', '.join(_CATEGORIES)}. "
+                 "Count each unordered pair once. Answer with a single integer.")
+    return Task("pairs", variant, target_chars, seed, "\n".join(lines), query, str(gold),
+                _soft_count(gold))
+
+
+GENERATORS["pairs"] = make_pairs
+
+
+# ---------------------------------------------------------------- codeqa (real source code)
+
+def _package_sources(package: str = "yaml") -> list[tuple[str, str]]:
+    import importlib.util
+
+    spec = importlib.util.find_spec(package)
+    root = Path(spec.origin).parent
+    files = sorted(root.rglob("*.py"))
+    return [(f"{package}/{f.relative_to(root).as_posix()}", f.read_text(encoding="utf-8")) for f in files]
+
+
+def make_codeqa(target_chars: int, seed: int, variant: str = "train") -> Task:
+    """Questions about the PyYAML source joined into one text (files in random order).
+
+    train:   in which file is function X defined?
+    heldout: how many files call function X? (needs a search across all files)
+    Answers come from the AST and a regex over the same files the model sees.
+    """
+    import ast
+
+    rng = random.Random(f"codeqa-{variant}-{target_chars}-{seed}")
+    sources = _package_sources()
+    rng.shuffle(sources)
+    picked, size = [], 0
+    for path, text in sources:
+        if size >= target_chars:
+            break
+        picked.append((path, text))
+        size += len(text) + len(path) + 20
+    context = "\n".join(f"### FILE: {path}\n{text}" for path, text in picked)
+
+    defs: dict[str, list[str]] = {}
+    for path, text in picked:
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("__"):
+                defs.setdefault(node.name, []).append(path)
+
+    def callers(name: str) -> int:
+        pat = re.compile(rf"(?<![\w.])(?:self\.)?{re.escape(name)}\(|\.{re.escape(name)}\(")
+        return sum(
+            1 for path, text in picked
+            if any(pat.search(line) and not line.lstrip().startswith("def ")
+                   for line in text.splitlines())
+        )
+
+    unique = sorted(n for n, paths in defs.items() if len(paths) == 1 and len(n) > 4)
+    if variant == "train":
+        name = rng.choice(unique)
+        query = (f"In which file is the function `{name}` defined? "
+                 "Answer with the file path exactly as it appears after '### FILE:'.")
+        gold = defs[name][0]
+        return Task("codeqa", variant, target_chars, seed, context, query, gold, _contains(gold))
+    called = [n for n in unique if callers(n) >= 2]
+    name = rng.choice(called or unique)
+    gold_n = callers(name)
+    query = (f"How many different files contain at least one call to a function or method "
+             f"named `{name}` (for example `{name}(` or `.{name}(`, not counting its "
+             "definition)? Answer with a single integer.")
+    return Task("codeqa", variant, target_chars, seed, context, query, str(gold_n), _exact_number(gold_n))
+
+
+GENERATORS["codeqa"] = make_codeqa
 
 
 def make_task(task: str, target_chars: int, seed: int, variant: str = "train") -> Task:
