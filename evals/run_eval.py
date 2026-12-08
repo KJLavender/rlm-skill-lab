@@ -162,6 +162,8 @@ def main() -> int:
                    help="record skill outcomes in the bank (evolution; use on train variants only)")
     p.add_argument("--executor", default=None, choices=["local", "docker"])
     p.add_argument("--max-steps", type=int, default=None)
+    p.add_argument("--max-subcalls", type=int, default=None)
+    p.add_argument("--nested-max-steps", type=int, default=None, help="step limit of depth>1 RLMs")
     p.add_argument("--output-chars", type=int, default=None, help="REPL output shown per block")
     p.add_argument("--root-adapter", default=None, help="hf root only: LoRA adapter dir ('' = none)")
     p.add_argument("--root-4bit", default=None, choices=["yes", "no"], help="hf root only")
@@ -181,6 +183,10 @@ def main() -> int:
                         update=args.update_bank)
     if args.max_steps:
         overrides["max_steps"] = args.max_steps
+    if args.max_subcalls:
+        overrides["max_subcalls"] = args.max_subcalls
+    if args.nested_max_steps:
+        overrides["nested_max_steps"] = args.nested_max_steps
     if args.output_chars:
         overrides["output_chars"] = args.output_chars
     settings = RLMSettings.from_config(client.config, **overrides)
