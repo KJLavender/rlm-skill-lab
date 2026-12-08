@@ -120,6 +120,28 @@ To stop the template trick, `evals/build_review_pool.py` had the local `qwen3.5:
 
 These reviews have no small set of sentence patterns, so the root model has to send them to the sub-model. It is also hard: with Sonnet as root and Haiku as sub-model, 100K characters (about 450 reviews), the answers were short by 9 to 27 reviews in all three runs (score 0.03 on average). The sub-calls usually asked "return only the IDs of negative reviews", and that format drops items.
 
+## Local or Claude for each role? (Phase 2)
+
+Four settings on `reviews_llm` train, 100K characters, 3 seeds each. "Sub" is the model behind `llm_query`.
+
+| Setting | Root | Sub | Depth | Count accuracy | Cost per query | Time per query |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | Sonnet | Haiku | 1 | 0.91 | $0.29 | 123 s |
+| B | Sonnet | local qwen3.5:9b | 1 | 0.80 | $0.18 | 351 s |
+| C | local qwen3.5:9b | local qwen3.5:9b | 1 | 0.08 | $0 | 596 s |
+| D | Sonnet | local qwen3.5:9b, each sub-call a nested RLM | 2 | 0 (no answer) | $0.56 | 1,897 s |
+
+Count accuracy is 1 − |answer − correct| / correct. The task's own score (0.75 to the power of the error) is close to 0 for every row here, since every answer was off by at least 9.
+
+![Phase 2: count accuracy against cost and time](docs/phase2.svg)
+
+What this says for this task:
+
+- B saves about a third of the cost compared with A, but misses twice as many reviews and takes almost 3x as long. Ollama answers one request at a time here (four parallel requests gave the same total tokens per second as one), so batched sub-calls queue up. Not worth it for this task.
+- C: the local 9B model as root mostly spent its steps debugging its own parsing code (for example "26 reviews missing, need to handle parsing errors") and gave answers of 0, 33 and 19 where about 220 was right.
+- D: with each sub-call run as a nested RLM whose root is the local model, no question finished within the $0.50 per-query limit. With the default limits (50 sub-calls, 8 nested steps) one question would take hours, so D was capped at 10 sub-calls and 5 nested steps.
+- Costs for Claude are the CLI's list-price estimates; local calls count as $0.
+
 ## Skill bank (Phase 3)
 
 `skills/` turns earlier runs into short strategy notes ("skills") and puts the relevant ones into the root model's system prompt:
