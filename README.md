@@ -184,6 +184,9 @@ Result on `reviews_llm` heldout (Haiku as root and sub-model, 100K and 200K char
 | raw past runs (2) | 0.61 | 2/12 | 7,785 chars | 49.9K | $0.081 |
 | skill bank (2 general + 2 task) | 0.60 | 1/12 | 2,811 chars | 42.8K | $0.080 |
 | skill bank after one more evolution round | 0.44 | 2/12 | 2,967 chars | 28.9K | $0.064 |
+| skill bank rebuilt with relative success (best vs worst third of train runs) | 0.49 | 1/12 | 2,459 chars | 28.4K | $0.075 |
+
+The last row was one declared final attempt: since no train run on this task was exactly right, "success" was redefined as the best third of runs by how close they got, and a fresh bank was built from train runs only, with no evolution. It did not beat raw runs either. I stopped there, because trying more variants against the same heldout questions would amount to tuning on them.
 
 Both kinds of memory help, by about 0.15. The skill bank uses about a third of the prompt text of raw runs, but it is not more accurate, so the Phase 3 goal (more accurate than raw runs, with fewer tokens) was only half met. One more round of evolution made it worse: the skills learned from undercounting told the model to double-check negatives, it then overcounted on every train run, and the next distillation drifted further. Learning only from failures, with no successful run to anchor it, was unstable.
 
