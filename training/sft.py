@@ -89,7 +89,7 @@ def main() -> int:
         return 1
 
     model = AutoModelForCausalLM.from_pretrained(
-        args.model, dtype=torch.bfloat16, device_map="cuda",
+        args.model, dtype=torch.bfloat16, device_map="cuda", use_kernels=False,  # no triton on Windows
         quantization_config=BitsAndBytesConfig(
             load_in_4bit=True, bnb_4bit_quant_type="nf4",
             bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True),

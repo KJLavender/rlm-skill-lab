@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export RLM_EMBED_CPU=1
+export USE_HUB_KERNELS=0   # transformers 5 hub kernels need triton (not on Windows)
 A_RUN=run_20261208_053641_1ad6df          # Phase 2 setting A (Sonnet + Haiku), already done
 COMMON="--tasks reviews_llm --variant train --lengths 100000 --seeds 0 1 2 --methods rlm"
 

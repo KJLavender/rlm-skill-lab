@@ -26,7 +26,9 @@ def load_model(model_id: str, adapter: str | None = None, load_4bit: bool = True
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
         tok = AutoTokenizer.from_pretrained(model_id)
-        kwargs: dict[str, Any] = {"dtype": torch.bfloat16, "device_map": "cuda"}
+        # use_kernels=False: transformers 5 otherwise pulls hub kernels (liger) that need
+        # triton, which is not available on Windows.
+        kwargs: dict[str, Any] = {"dtype": torch.bfloat16, "device_map": "cuda", "use_kernels": False}
         if load_4bit:
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4",
