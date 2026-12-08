@@ -15,9 +15,9 @@ Done so far:
 
 - Phase 0: a shared LLM client, a per-call trace log, and a YAML config.
 - Phase 1: a minimal RLM loop, a REPL that runs in its own process, synthetic test tasks, and a trace viewer.
-- Phase 2 (partly): recursion depth 2 and local root models are supported; only the all-Claude setting has been measured so far.
-- Phase 3: a skill bank built from earlier runs, compared with no memory and with raw past runs. Its goal was not met (see below).
-- Phase 4 (code and data only): training data and a QLoRA trainer are ready; training has not been run yet.
+- Phase 2: four ways to split the work between Claude and a local model, compared on cost, time and accuracy.
+- Phase 3: a skill bank built from earlier runs, compared with no memory and with raw past runs. Its goal was only half met (see below).
+- Phase 4: a small model (Qwen3-1.7B) fine-tuned on the root model's successful runs, then tested with and without skills in its prompt.
 - Phase 5: a Docker sandbox, with a Kubernetes executor left as an interface.
 
 ## Requirements
@@ -171,6 +171,39 @@ Both kinds of memory help, by about 0.15. The skill bank uses about a third of t
 Two bugs were found on the way. Ranking by similarity × success rate locked in whichever skills were picked first (every question got the same four), so ranking is now similarity plus a small bonus. And the first evaluation updated skill stats with heldout outcomes, which leaks; that now needs `--update-bank`.
 
 On the template tasks the picture was different: Haiku alone already scored 1.00 at 100K and 400K, and at 1M characters raw runs (1.00) beat both no memory (0.66) and skills (0.61), because the raw runs showed Sonnet's template trick, which Haiku could copy.
+
+## Skills into weights (Phase 4)
+
+Can a small model learn the decomposition habits that the skill bank describes, so the skills no longer have to be in the prompt?
+
+1. Teacher runs: Sonnet as root, Haiku as sub-model, with skill-bank guidance, on `train` variants of needle, aggregation and reviews (30K to 100K characters). 114 of 117 were right.
+2. `training/build_sft_data.py` takes the root model's conversation from each correct run and removes the `<skills>` block from the system prompt, so the student sees the task without the advice. All 114 samples fit in 4,096 tokens (median 1,824).
+3. `training/sft.py` fine-tunes Qwen3-1.7B with QLoRA (4-bit base, LoRA rank 16 on all projections, loss on the model's own replies only), 2 epochs. Loss went from 3.48 to 0.50 in 17 minutes. Peak memory was 9.8 GB, more than the card's 8 GB, so Windows spilled into shared system memory and each step was slower than in a short test.
+4. The student then runs as the RLM root (Haiku behind `llm_query`) on `heldout` variants, 30K and 60K characters, 12 questions per cell.
+
+```bash
+uv sync --group train
+uv run python -m training.build_sft_data --runs <teacher run id> --require-guidance
+uv run --group train python -m training.sft --data training/data/sft.jsonl --out training/runs/qwen3-1.7b-rlm
+uv run --group train python -m evals.run_eval --root student --root-adapter training/runs/qwen3-1.7b-rlm ...
+```
+
+| Student (Qwen3-1.7B) | No skills in prompt | Skills in prompt |
+| --- | --- | --- |
+| Before training | 0.00 | 0.00 |
+| After training | 0.10 | 0.17 |
+
+By task, after training: needle 1/4 right without skills and 2/4 with them; aggregation and reviews stayed at 0.
+
+The plan's test was whether "after training, no skills" gets close to "before training, with skills". It does, but only because the second one is 0: this model cannot use skills written in its prompt at all. Training moved a little of that knowledge into the weights, and mostly the simplest part.
+
+What changed in its behavior, from the traces:
+
+- Before training it wrote code in the right format, but never looked at the data first. To find a PIN it searched `team zephyr\s+([0-9]+)` again and again, and kept getting "not found".
+- After training its first step prints the first lines of `context`, as the teacher did. On aggregation it then searched for `item: electronics`, but categories are not written in the records, so it found nothing and answered 0 without checking.
+- No student ever called the sub-model. The teacher solved these tasks with code and rarely used sub-calls, so the training data had almost none to learn from.
+
+Not done: the optional small GRPO run described in the plan (see the plan file for the reason).
 
 ## Sandbox (Phase 5)
 

@@ -15,9 +15,9 @@
 
 - Phase 0：共用的 LLM client、每次呼叫的 trace 紀錄、YAML 設定檔。
 - Phase 1：最小的 RLM 迴圈、在獨立行程裡執行的 REPL、合成測試任務、trace viewer。
-- Phase 2（部分）：支援遞迴深度 2 和用本機模型當根模型；目前只量了全部用 Claude 的那組設定。
-- Phase 3：從過去的執行整理出技能庫，跟「無記憶」和「原始軌跡」比較。目標沒有達成（見下面）。
-- Phase 4（只有程式和資料）：訓練資料和 QLoRA 訓練程式都準備好了，還沒開始訓練。
+- Phase 2：比較四種「Claude 和本機模型怎麼分工」的方式，看成本、時間和準確度。
+- Phase 3：從過去的執行整理出技能庫，跟「無記憶」和「原始軌跡」比較。目標只達成一半（見下面）。
+- Phase 4：用根模型答對的執行微調小模型（Qwen3-1.7B），再測它在 prompt 有技能和沒有技能時的表現。
 - Phase 5：Docker sandbox；Kubernetes 執行器只留介面。
 
 ## 需要的環境
@@ -171,6 +171,39 @@ uv run python -m evals.run_eval ... --memory raw --raw-runs <評測 run id>   # 
 過程中找到兩個 bug。一是用「相似度 × 成功率」排序，會讓最先被選到的技能一直被選（每個問題都拿到同樣 4 個），現在改成相似度加上一點成效分數。二是第一次評測時用 heldout 的結果更新了技能統計，這是資料洩漏，現在要加 `--update-bank` 才會更新。
 
 在模板產生的任務上情況不同：Haiku 不靠記憶在 100K 和 400K 就已經全對；到 1M 字元時，原始軌跡（1.00）贏過無記憶（0.66）和技能庫（0.61），因為原始軌跡裡有 Sonnet 反推模板的做法，Haiku 可以直接照抄。
+
+## 把技能練進權重（Phase 4）
+
+小模型能不能學會技能庫描述的拆解習慣，讓技能不必再放在 prompt 裡？
+
+1. 老師的執行：根模型 Sonnet、子模型 Haiku，加上技能庫的提示，在 needle、aggregation、reviews 的 `train` 變體上跑（30K 到 100K 字元），117 題答對 114 題。
+2. `training/build_sft_data.py` 從每次答對的執行取出根模型的對話，並把 system prompt 裡的 `<skills>` 段落拿掉，讓學生看不到提示。114 筆資料都在 4,096 tokens 以內（中位數 1,824）。
+3. `training/sft.py` 用 QLoRA 微調 Qwen3-1.7B（4-bit 基底、所有 projection 掛 rank 16 的 LoRA、只對模型自己的回覆算 loss），跑 2 個 epoch。loss 從 3.48 降到 0.50，花了 17 分鐘。記憶體峰值 9.8 GB，超過顯卡的 8 GB，Windows 借用了系統記憶體，所以每步比短測試時慢。
+4. 讓學生模型當 RLM 的根模型（`llm_query` 背後是 Haiku），在 `heldout` 變體上跑，30K 和 60K 字元，每一格 12 題。
+
+```bash
+uv sync --group train
+uv run python -m training.build_sft_data --runs <老師的 run id> --require-guidance
+uv run --group train python -m training.sft --data training/data/sft.jsonl --out training/runs/qwen3-1.7b-rlm
+uv run --group train python -m evals.run_eval --root student --root-adapter training/runs/qwen3-1.7b-rlm ...
+```
+
+| 學生模型（Qwen3-1.7B） | prompt 沒有技能 | prompt 有技能 |
+| --- | --- | --- |
+| 訓練前 | 0.00 | 0.00 |
+| 訓練後 | 0.10 | 0.17 |
+
+訓練後依任務看：needle 沒有技能時 4 題對 1 題，有技能時對 2 題；aggregation 和 reviews 還是 0。
+
+計畫的判斷方式是看「訓練後、沒有技能」能不能接近「訓練前、有技能」。結果是有，但只是因為後者是 0：這個模型完全沒辦法使用寫在 prompt 裡的技能。訓練把一小部分知識放進了權重，而且主要是最簡單的那部分。
+
+從 trace 看得出的行為變化：
+
+- 訓練前它會照格式寫程式，但不會先看資料。找 PIN 時一直用 `team zephyr\s+([0-9]+)` 搜尋，一直得到「找不到」。
+- 訓練後它的第一步會先印出 `context` 的前幾行，跟老師一樣。在 aggregation 上它接著搜尋 `item: electronics`，但紀錄裡沒寫類別，所以什麼都沒找到，就沒有檢查直接回答 0。
+- 學生模型從頭到尾都沒有呼叫子模型。老師在這些任務上主要用程式解，很少用子呼叫，所以訓練資料裡幾乎沒有可以學的例子。
+
+沒做的部分：計畫裡選做的小規模 GRPO（原因寫在計畫檔裡）。
 
 ## Sandbox（Phase 5）
 
